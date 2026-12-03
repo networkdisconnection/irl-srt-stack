@@ -1,0 +1,16 @@
+# /etc/default/irl-cert-renew：irl-cert-renew 的設定（systemd 的 EnvironmentFile 讀這個檔）。
+#   sudo install -m 644 irl-cert-renew.default.example /etc/default/irl-cert-renew
+# 沒寫的項目用腳本裡的預設值。這裡沒有秘密。
+
+# VPS 上 Caddy 的 mTLS 主機名稱（必填）
+HUB=hub.example.com
+
+# 下面都是預設值，要改才打開
+# CA_DIR=/home/admin/.config/irl-hub-ca          # 私有 CA（ca.crt、ca.key、ca.cnf、client.ext）
+# VPS_GATEWAY=http://127.0.0.1:8096              # Pi overlay 的 :8096
+# DAYS_BEFORE=10                                 # 到期前幾天開始換
+# VALID_DAYS=730                                 # 新憑證的有效天數
+# CA_WARN_DAYS=365                               # CA 剩不到幾天時在 log 提醒
+# KEY_GROUP=10101                                # 私鑰的群組（容器用 group_add 讀）
+# BACKUP_ROOT=/var/backups/irl-certs
+# TOKEN_FILE=/opt/stacks/srt-failover/cf-token   # --check 時一起列出 Cloudflare token 的到期日

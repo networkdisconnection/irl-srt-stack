@@ -1,0 +1,91 @@
+###############################################################################
+# IRL 中繼 — Pi 上的 MediaMTX v1.21.4(備援收流,只開 SRT)
+#
+#   平常:      Moblin ──SRT──▶ VPS 的 MediaMTX ──▶ OBS
+#   VPS 掛了:  Moblin ──SRT──▶ 家裡固定 IP(WAN2,UDP 8890 轉發)──▶ 這裡 :8890 路徑 irl ──▶ OBS
+#
+# OBS 在區網讀(不用帳密、不用 passphrase):
+#   srt://<PI_IP>:8890?streamid=read:irl
+# 推流的帳號、密碼和推流 passphrase 都跟 VPS 一樣,手機不用改任何設定。
+#
+# mediamtx.yml 由 tools/render.py 從這個範本產生(${...} 的值來自 .env),不要手改 mediamtx.yml。
+# 裡面有推流 passphrase 的明文,所以 mediamtx.yml 要 600、擁有者 65534(容器的使用者)。
+###############################################################################
+
+logLevel: info
+logDestinations: [stdout]
+
+# 推流端卡住超過 10 秒就斷線,讓手機自己重連。
+readTimeout: 10s
+writeTimeout: 10s
+
+###############################################################################
+# 認證 —— 每一種權限各自限制來源 IP;SRT 推流另外要帳密
+###############################################################################
+authMethod: internal
+authInternalUsers:
+
+  # 推流:任何來源都能推 —— VPS 掛掉時,手機會經家裡的固定 IP(UDP 8890 轉發)直接推到這裡。
+  # 帳號和密碼只存 SHA-256 雜湊(跟 VPS 同一組;怎麼算見 docs/setup.md)。
+  # irl 路徑另外要求推流 passphrase(跟 VPS 同一把,見最下面的 paths)。
+  - user: sha256:${PUBLISH_USER_HASH}
+    pass: sha256:${PUBLISH_PASSWORD_HASH}
+    ips: []
+    permissions:
+      - action: publish
+        path: irl
+
+  # 讀取:家裡區網(OBS 那台)和 Pi 本機,不用帳密。
+  # 其他網段(例如手機的 WireGuard 網段)和外面都讀不到。
+  - user: any
+    pass:
+    ips: ["${LAN_CIDR}", "127.0.0.1", "::1"]
+    permissions:
+      - action: read
+        path: irl
+
+  # 控制 API:只給 Pi 本機。API 不只能讀數字,還能改設定(開協定、加路徑、
+  # 改帳號),所以不開給區網。PC 的 NOALBS、OBS 浮層、GPS 程式都是透過
+  # overlay(8097)那個只放行少數 GET 網址的唯讀閘道來讀。
+  - user: any
+    pass:
+    ips: ["127.0.0.1", "::1"]
+    permissions:
+      - action: api
+
+###############################################################################
+# 服務開關 —— 只開 SRT 和本機 API
+###############################################################################
+api: true
+apiAddress: 127.0.0.1:9997 # 只綁本機:區網連都連不到,不只是被認證擋下
+apiAllowOrigins: []        # 沒有瀏覽器直接讀 API(浮層走 8097 同源閘道)
+
+metrics: false
+pprof: false
+playback: false
+
+rtsp: false
+hls: false
+webrtc: false
+moq: false                 # v1.21 預設開著,還會在工作目錄寫金鑰檔 —— 用不到,關掉
+
+srt: true
+srtAddress: :8890
+
+rtmp: false                # 只收 SRT(為什麼不用 RTMP 見 docs/decisions.md)
+rtmpAddress: :1935         # rtmp: false 時不會佔用這個埠
+rtmpEncryption: "no"       # 不開 RTMPS(1936)
+
+###############################################################################
+# 路徑 —— 只有 irl 這一條,推到其他名稱一律拒絕
+###############################################################################
+pathDefaults:
+  record: false
+  # 手機換網路重連時,新連線直接取代舊的,不用等舊的逾時。
+  overridePublisher: true
+
+paths:
+  irl:                       # SRT(Moblin)
+    source: publisher
+    # 推流要帶 passphrase(跟 VPS 同一把);讀取不用(讀取只限區網)
+    srtPublishPassphrase: ${PUBLISH_PASSPHRASE}

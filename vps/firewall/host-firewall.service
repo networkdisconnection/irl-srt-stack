@@ -1,0 +1,18 @@
+[Unit]
+Description=Host input firewall (nftables table inet host_firewall)
+Documentation=file:/etc/host-firewall/host-firewall.nft
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target shutdown.target ssh.socket
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+StandardInput=null
+ExecStart=/usr/sbin/nft -f /etc/host-firewall/host-firewall.nft
+ExecReload=/usr/sbin/nft -f /etc/host-firewall/host-firewall.nft
+ExecStop=/usr/sbin/nft destroy table inet host_firewall
+
+[Install]
+WantedBy=sysinit.target

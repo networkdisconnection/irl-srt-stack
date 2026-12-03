@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""irl-cf-token-watch — IRL 方案 B：Cloudflare token 的到期提醒
+
+每天由 systemd 的 irl-cf-token-watch.timer 執行一次:問 Cloudflare 這把 token 還有效嗎、哪天到期,
+把結果推到 Uptime Kuma 的一個 Push 監控:
+  · 有效、而且剩超過 WARN_DAYS(14)天 → status=up
+  · 剩 14 天以內、無效、被拒、或連問三次都問不到 → status=down(Kuma 就會寄 Email)
+  · 這支程式沒跑(Pi 關機、timer 壞掉)→ Kuma 等不到推送,過了心跳間隔也會變 down
+token 是 srt-failover 用的那把(Zone DNS Edit),只從 cf-token 檔讀;push token 只從 PUSH_FILE 讀
+(用 irl-kuma-push-set 寫入)。兩個都不會印出來、不會寫進 log、不會放在指令列上。
+
+用法:irl-cf-token-watch            正常檢查並推送
+      irl-cf-token-watch --test-down  不問 Cloudflare,直接推一次 down(測試 Email 收不收得到)
+      irl-cf-token-watch --dry-run    只檢查、只印結果,不推送
+"""
+import json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+from datetime import datetime, timedelta, timezone
+
+TOKEN_FILE = os.environ.get("TOKEN_FILE", "/opt/stacks/srt-failover/cf-token")
+PUSH_FILE = os.environ.get("PUSH_FILE", "/etc/irl-alerts/kuma-push-cf-token")
+CF_API = os.environ.get("CF_API", "https://api.cloudflare.com/client/v4").rstrip("/")
+KUMA = os.environ.get("KUMA", "http://127.0.0.1:3001").rstrip("/")
+WARN_DAYS = float(os.environ.get("WARN_DAYS", "14"))
+TRIES = int(os.environ.get("TRIES", "3"))
+WAIT = float(os.environ.get("WAIT", "60"))
+TW = timezone(timedelta(hours=8))
+
+
+def say(msg):
+    print(msg, flush=True)
+
+
+def read_secret(path, rx, what):
+    try:
+        v = open(path, encoding="utf-8").read().strip()
+    except OSError as e:
+        return None, "%s 讀不到(%s)" % (what, type(e).__name__)
+    if not re.fullmatch(rx, v):
+        return None, "%s 的格式不對(長度 %d)" % (what, len(v))
+    return v, None
+
+
+def check(token):
+    """回傳 (status, 訊息)。訊息裡不會有 token。"""
+    last = "?"
+    for i in range(TRIES):
+        if i:
+            time.sleep(WAIT)
+        try:
+            req = urllib.request.Request(CF_API + "/user/tokens/verify",
+                                         headers={"Authorization": "Bearer " + token, "User-Agent": "irl-cf-token-watch"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                d = json.load(r)
+            break
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 401, 403):
+                return "down", "Cloudflare 拒絕這把 token(HTTP %d)。SRT 自動切換改不了 DNS 了,請到 Cloudflare 檢查或換新的。" % e.code
+            last = "HTTP %d" % e.code
+        except Exception as e:                       # 網路、DNS、逾時、回應不是 JSON
+            last = type(e).__name__
+    else:
+        return "down", "連問 %d 次都問不到 Cloudflare(最後一次:%s),不知道 token 還有沒有效。" % (TRIES, last)
+    res = d.get("result") or {}
+    if not d.get("success") or res.get("status") != "active":
+        return "down", "Cloudflare 說這把 token 的狀態是 %s,不是 active。SRT 自動切換會失效。" % (res.get("status") or "未知")
+    exp = res.get("expires_on")
+    if not exp:
+        return "up", "token 有效,沒有設到期日。"
+    try:
+        when = datetime.strptime(exp.replace("Z", "+0000"), "%Y-%m-%dT%H:%M:%S%z")
+    except ValueError:
+        return "down", "看不懂 Cloudflare 回的到期日格式。"
+    days = (when - datetime.now(timezone.utc)).total_seconds() / 86400
+    at = when.astimezone(TW).strftime("%Y-%m-%d %H:%M")
+    if days <= WARN_DAYS:
+        return "down", ("Cloudflare token 剩 %.1f 天到期(%s 台灣時間)。到期後 SRT 自動切換就改不了 DNS。"
+                        "請到 Cloudflare → My Profile → API Tokens → Edit,把 TTL 往後延(token 的值不變)。" % (max(days, 0), at))
+    return "up", "token 有效,剩 %d 天(%s 台灣時間到期)。" % (int(days + 0.5), at)
+
+
+def push(code, status, msg):
+    q = urllib.parse.urlencode({"status": status, "msg": msg, "ping": ""})
+    try:
+        with urllib.request.urlopen("%s/api/push/%s?%s" % (KUMA, code, q), timeout=15) as r:
+            body = json.load(r)
+    except Exception as e:
+        return "推送失敗(%s)" % type(e).__name__
+    return None if body.get("ok") else "Kuma 不收(%s)" % str(body.get("msg") or "?")[:80]
+
+
+def main(argv):
+    mode = argv[1] if len(argv) > 1 else ""
+    if mode not in ("", "--test-down", "--dry-run"):
+        say(__doc__)
+        return 2
+    if mode == "--test-down":
+        status, msg = "down", "測試:這是 irl-cf-token-watch 的警報測試,不是真的出事。"
+    else:
+        token, err = read_secret(TOKEN_FILE, r"[A-Za-z0-9_-]{40,200}", "cf-token")
+        status, msg = ("down", err + " SRT 自動切換可能也受影響。") if err else check(token)
+    say("結果:%s|%s" % (status, msg))
+    if mode == "--dry-run":
+        return 0
+    code, err = read_secret(PUSH_FILE, r"[A-Za-z0-9]{6,64}", "push token")
+    if err:
+        say("沒推送:%s。先執行 sudo irl-kuma-push-set。" % err)
+        return 2
+    err = push(code, status, msg)
+    say("已推送到 Uptime Kuma:%s" % status if not err else "沒推送:" + err)
+    return 1 if err else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

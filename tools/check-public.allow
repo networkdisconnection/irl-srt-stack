@@ -1,0 +1,19 @@
+# Reviewed values that tools/check-public.py accepts. Every line needs a reason.
+# Format:  ip <IPv4>  |  coord <lat> <lon>  |  vendor <path> sha256:<hex>     (text after # is a comment)
+
+# Range edges in the Windows firewall block list (output of pc/windows/ip_complement.py), not hosts.
+ip 126.255.255.255   # end of the range below 127.0.0.0/8
+ip 128.0.0.0         # start of the range above 127.0.0.0/8
+ip 255.255.255.255   # end of the IPv4 space
+
+# Public landmarks used as example and demo positions (docs/tiles.md lists them).
+coord 25.0478 121.5170   # Taipei Main Station: GPS map demo position and default centre, privacy-zone example
+coord 25.0340 121.5645   # Taipei 101: privacy-zone example
+
+# Third-party files kept byte for byte (THIRD_PARTY.md). The coordinate check skips them while the
+# checksum matches; a changed file fails until it is reviewed and its checksum updated here.
+vendor pi/overlay/html/map/maplibre-gl.mjs sha256:01590c9875ea5bb0e8cdc534479f607f7d1695ca5debbccaf730edf5fa5f39e5
+vendor pi/overlay/html/map/maplibre-gl-worker.mjs sha256:c8564c4a4147326a587c9cc4c2a871c4b02a6c37c3f1ea51da55be3220d4b112
+vendor pi/overlay/html/map/maplibre-gl.css sha256:a90798a1953017790e590f7e1bd35ff103a8a4263972cb47290b78adf86f8c20
+vendor pi/overlay/html/map/pmtiles.js sha256:caf981bc46f6327ee7e65d5dc964d89d38a69f60edca2bd4c5c890c21b554c6c
+vendor pi/overlay/html/map/style.json sha256:10f391e2fa7c29d5a11b1ea735d987affc83efb81ca85e129f8231e8bc0b6ad5

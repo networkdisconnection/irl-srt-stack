@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8" />
+<title>延遲量尺</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{height:100%;background:#000;color:#fff;overflow:hidden}
+  body{
+    font-family:"Cascadia Mono",Consolas,"Fira Code",ui-monospace,monospace;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2vh;
+  }
+  /* 只顯示「秒.毫秒」—— 延遲不會超過一分鐘,時和分對量測沒用,
+     少掉 6 個字,每個字就能大兩倍半。這串要穿過手機鏡頭、編碼、
+     中繼、OBS、Twitch、播放器,最後縮在播放器裡還要讀得出來。 */
+  #big{
+    font-size:min(23vw, 46vh);font-weight:700;line-height:.95;white-space:nowrap;
+    font-variant-numeric:tabular-nums;letter-spacing:-.02em;
+    text-shadow:0 0 30px rgba(255,255,255,.3);
+  }
+  #ms{color:#00ff88}
+  /* 秒的個位數同步點亮一格。數字糊掉時還能靠色塊位置判讀 */
+  #ticks{display:flex;gap:1.2vw}
+  .t{width:6.4vw;height:4vh;border-radius:4px;background:#191919}
+  .t.on{background:#00ff88;box-shadow:0 0 26px #00ff88}
+  #hm{
+    position:fixed;top:2.5vh;left:0;right:0;text-align:center;
+    color:#5a5a5a;font-size:3vh;letter-spacing:.1em;
+  }
+  #how{
+    position:fixed;left:0;right:0;bottom:2.5vh;text-align:center;
+    color:#7a7a7a;font-size:15px;line-height:1.8;padding:0 4vw;
+  }
+  #how b{color:#c8c8c8;font-weight:600}
+  #how kbd{color:#00ff88}
+</style>
+</head>
+<body>
+  <div id="hm">--:--</div>
+  <div id="big">--<span id="ms">.---</span></div>
+  <div id="ticks"></div>
+
+  <div id="how">
+    <b>量法</b>　這頁全螢幕，手機拿近一點拍到<b>這串數字塞滿畫面</b>為止；另一個螢幕開自己的 Twitch 頻道。<br>
+    兩個螢幕都入鏡時按 <kbd>PrtSc</kbd>（整個桌面，不要用剪取工具只框一邊）。
+    <b>這頁的秒數 − Twitch 畫面裡的秒數 = 觀眾看到的總延遲</b>。連拍三次取中間值。
+  </div>
+
+<script>
+"use strict";
+const hm    = document.getElementById("hm");
+const big   = document.getElementById("big");
+const ms    = document.getElementById("ms");
+const ticks = document.getElementById("ticks");
+
+for(let i=0;i<10;i++){
+  const d = document.createElement("div");
+  d.className = "t"; ticks.appendChild(d);
+}
+const cells = [...ticks.children];
+const p = (n,w=2) => String(n).padStart(w,"0");
+
+let lastSec = -1;
+function loop(){
+  const d = new Date();
+  const s = d.getSeconds();
+  big.firstChild.textContent = p(s);
+  ms.textContent = "." + p(d.getMilliseconds(),3);
+  if(s !== lastSec){
+    lastSec = s;
+    hm.textContent = `${p(d.getHours())}:${p(d.getMinutes())}`;
+    cells.forEach((c,i) => c.classList.toggle("on", i === s % 10));
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

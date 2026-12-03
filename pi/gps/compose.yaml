@@ -1,0 +1,46 @@
+services:
+  gps:
+    build: .
+    container_name: gps
+    restart: unless-stopped
+    # 容器強化:非 root(uid 10102)、讀 hub 私鑰靠附加群組 irlcert(10101)、
+    # 唯讀檔案系統(只寫 /data)、不能提權、拿掉所有 capability。data/ 的擁有者跟著改成 10102、權限 700。
+    user: "10102:10102"
+    group_add:
+      - "10101"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports: ["8098:8098"]
+    environment:
+      PORT: "8098"
+      # 「今日距離」在 UTC+N 的午夜歸零(預設 8;出國時改成當地時區,改完 docker compose up -d)。
+      TZ_OFFSET_HOURS: "${TZ_OFFSET_HOURS:-8}"
+      # /gps、/map 的 CORS 只回給這個來源(OBS 的四個浮層都從 8097 載入);其他網頁的 fetch 讀不到。
+      CORS_ORIGINS: "http://${PI_IP:?請在 .env 設定 PI_IP}:8097"
+      STATE_FILE: "/data/state.json"
+      # v5(方案 B 第 2 階段):OwnTracks 改送到 VPS,這裡每 5 秒經 hub(mTLS)把新的點拉回來;
+      # 「本次距離」也看 VPS 的推流狀態(經 Pi nginx 的 :8096)。兩個都拿掉 = 跟 v4 完全一樣。
+      UPSTREAM_URL: "https://hub.${DOMAIN:?請在 .env 設定 DOMAIN}/export"
+      MTX_VPS_URL: "http://${PI_IP}:8096"
+      # 「本次距離」和地圖軌跡:讀 MediaMTX 的 irl(SRT),走 overlay(8097)的唯讀閘道。
+      # RTMP 已停用,所以 MTX_PATHS 用預設值 irl(要多看幾條路徑才設 MTX_PATHS,逗號分隔)。
+      # MTX_URL 是 overlay(8097)唯讀閘道的根網址,不是單一路徑;SESSION_GAP 要改才打開。
+      MTX_URL: "http://${PI_IP}:8097"
+      # SESSION_GAP: "1800"                     # 離線超過幾秒再開播,才算新的一場
+      # 秘密和隱私設定都在 .env(不進 git),只把這個服務用得到的傳進來。隱私區的格式見 README.md。
+      PUB_USER: "${PUB_USER:-}"
+      PUB_PASS: "${PUB_PASS:-}"
+      READ_TOKEN: "${READ_TOKEN:-}"
+      POS_TOKEN: "${POS_TOKEN:-}"
+      PRIVACY_ZONES: "${PRIVACY_ZONES:-}"
+    volumes:
+      - ./data:/data
+      # hub 的用戶端憑證(CN=pi-gps);私鑰是 root:irlcert(10101) 640,容器靠 group_add 讀
+      - ./mtls/pi-gps.crt:/mtls/pi-gps.crt:ro
+      - ./mtls/pi-gps.key:/mtls/pi-gps.key:ro
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }

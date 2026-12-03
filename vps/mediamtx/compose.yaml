@@ -1,0 +1,30 @@
+# IRL 方案 B 第 1 階段：VPS 上的 MediaMTX（只開 SRT）。結構比照 Pi 的 /opt/stacks/mediamtx。
+services:
+  mediamtx:
+    # 釘版本，再加上 digest：和 Pi 上跑的是同一個映像。升級時兩個都要改，不要用 latest。
+    image: bluenviron/mediamtx:1.21.4@sha256:c730bccdbc8739f8f0c13cefe9bea8b61926f599b88fa4d0d229baa91846c7bc
+    container_name: mediamtx
+    restart: unless-stopped
+
+    # host 網路：看到的是手機真正的來源 IP。
+    # 佔用 8890/udp（SRT，主機防火牆有放行）和 127.0.0.1:9997/tcp（API，只綁本機，給 Caddy 用）。
+    network_mode: host
+
+    # 明確指定設定檔，不依賴映像的工作目錄和預設搜尋順序。
+    command: ["/mediamtx.yml"]
+    volumes:
+      - ./mediamtx.yml:/mediamtx.yml:ro
+
+    # 容器強化：非 root、唯讀檔案系統、不能提權、拿掉所有 capability。兩個埠都大於 1024，不需要特權。
+    user: "65534:65534"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

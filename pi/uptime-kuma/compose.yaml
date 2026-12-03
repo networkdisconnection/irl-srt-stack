@@ -1,0 +1,11 @@
+services:
+  uptime-kuma:
+    # 釘版本和多架構 digest;要更新時改這行,再重建容器
+    image: louislam/uptime-kuma:2@sha256:7554dba313c84e44fee921ef3b5626ba1c711e412e82815e8c957517026112a9
+    volumes:
+      - ./data:/app/data
+      # 掛 docker.sock 才能用「Docker 容器」類型的監控;代價是 Kuma 的管理者等於主機的 root。用不到就拿掉這行。
+      - /var/run/docker.sock:/var/run/docker.sock
+    ports:
+      - 3001:3001
+    restart: unless-stopped

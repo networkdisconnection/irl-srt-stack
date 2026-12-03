@@ -1,0 +1,56 @@
+#!/bin/sh
+# cf-ssh-proxy: ssh 的 ProxyCommand。用 Cloudflare Access service token 經 cloudflared 連到 SSH 應用。
+# 用法（~/.ssh/config）：ProxyCommand /usr/local/bin/cf-ssh-proxy %h
+#
+# token 從 $CF_SSH_PROXY_ENV（預設 ~/.config/cf-ssh-proxy.env）讀，只認 TUNNEL_SERVICE_TOKEN_ID 和
+# TUNNEL_SERVICE_TOKEN_SECRET 兩行；這個檔不會被當成 shell 執行。
+# 值用環境變數交給 cloudflared（它的 --service-token-id / --service-token-secret 就是讀這兩個
+# 變數，見 cloudflared access ssh --help），不放在命令列：命令列任何本機使用者都能用 ps 看到，
+# /proc/<pid>/environ 只有自己和 root 讀得到。
+# 這支程式不會印出 token 的值。
+set -eu
+
+CLOUDFLARED=/usr/bin/cloudflared
+ENV_FILE="${CF_SSH_PROXY_ENV:-$HOME/.config/cf-ssh-proxy.env}"
+
+die() { printf 'cf-ssh-proxy: %s\n' "$*" >&2; exit 1; }
+
+[ $# -eq 1 ] && [ -n "$1" ] || die "用法：cf-ssh-proxy <hostname>"
+host=$1
+
+[ -f "$ENV_FILE" ] || die "找不到 $ENV_FILE"
+owner=$(stat -c %u -- "$ENV_FILE") || die "讀不到 $ENV_FILE 的擁有者"
+[ "$owner" = "$(id -u)" ] || die "$ENV_FILE 不是目前使用者的檔案"
+mode=$(stat -c %a -- "$ENV_FILE") || die "讀不到 $ENV_FILE 的權限"
+[ $((0$mode & 077)) -eq 0 ] || die "$ENV_FILE 的權限是 $mode，群組或其他人讀得到；先 chmod 600"
+
+id_val=
+secret_val=
+cr=$(printf '\r')
+while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%"$cr"}                          # Windows 換行
+    line=${line#"${line%%[![:space:]]*}"}       # 行首空白
+    line=${line#export }
+    case $line in
+        TUNNEL_SERVICE_TOKEN_ID=*)     key=id ;;
+        TUNNEL_SERVICE_TOKEN_SECRET=*) key=secret ;;
+        *) continue ;;
+    esac
+    v=${line#*=}
+    v=${v%%[[:space:]]*}                        # 值裡沒有空白：從第一個空白起（行尾空白、註解）都不要
+    case $v in
+        \"*\") v=${v#\"}; v=${v%\"} ;;
+        \'*\') v=${v#\'}; v=${v%\'} ;;
+    esac
+    if [ "$key" = id ]; then id_val=$v; else secret_val=$v; fi
+done < "$ENV_FILE"
+
+[ -n "$id_val" ] || die "$ENV_FILE 裡的 TUNNEL_SERVICE_TOKEN_ID 是空的"
+[ -n "$secret_val" ] || die "$ENV_FILE 裡的 TUNNEL_SERVICE_TOKEN_SECRET 是空的"
+
+TUNNEL_SERVICE_TOKEN_ID=$id_val
+TUNNEL_SERVICE_TOKEN_SECRET=$secret_val
+export TUNNEL_SERVICE_TOKEN_ID TUNNEL_SERVICE_TOKEN_SECRET
+unset id_val secret_val v line
+
+exec "$CLOUDFLARED" access ssh --hostname "$host"

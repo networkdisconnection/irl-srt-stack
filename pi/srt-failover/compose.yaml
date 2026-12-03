@@ -1,0 +1,46 @@
+# IRL 方案 B 第 4 階段：SRT 自動切換控制程式（srt-failover）
+# VPS 掛掉、或從家裡連不到 VPS 時，把 srt.<DOMAIN> 改指到家裡的 WAN2；VPS 恢復 10 分鐘後改回。
+# 規則寫在 failover.py 開頭。平常用 ./srtctl status 看狀態；./srtctl force-home、force-vps、auto 切換模式。
+# token 在 ./cf-token（600，擁有者 10103）：用 sudo ./set-token.py 寫入或更換，不要直接編輯。
+services:
+  srt-failover:
+    # 只用 Python 標準函式庫，不用 build；釘 digest（和 gps 的 Dockerfile 用同一個 python:3.12-alpine）。
+    image: python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
+    container_name: srt-failover
+    restart: unless-stopped
+
+    # host 網路：要連只綁 127.0.0.1 的 MediaMTX API、<PI_IP>:8096 的 nginx 和 Cloudflare API。
+    # 程式本身不聽任何埠。
+    network_mode: host
+    user: "10103:10103"
+    command: ["python3", "-I", "-B", "-u", "/app/failover.py", "run"]
+    # 這幾個值來自 .env（見 pi/.env.example）；其他規則（間隔、次數）用 failover.py 裡的預設值
+    environment:
+      RECORD: "srt.${DOMAIN:?請在 .env 設定 DOMAIN}"
+      VPS_IP: "${VPS_PUBLIC_IP:?請在 .env 設定 VPS_PUBLIC_IP}"
+      HOME_IP: "${HOME_WAN2_IP:?請在 .env 設定 HOME_WAN2_IP}"
+      VPS_HEALTH_URL: "http://${PI_IP:?請在 .env 設定 PI_IP}:8096/health"
+
+    volumes:
+      - ./failover.py:/app/failover.py:ro
+      - ./cf-token:/run/secrets/cf-token:ro   # 單檔掛載；set-token.py 是原地改寫，所以換 token 不用重啟
+      - ./zone-id:/run/secrets/zone-id:ro
+      - ./state:/state                        # mode.json、state.json：只在改模式或切換時寫入
+
+    # 容器強化：唯讀、非 root、不能提權、不留任何 capability。
+    read_only: true
+    tmpfs:
+      - /tmp:size=1m,mode=1777                # status.json（每 10 秒更新，放記憶體，不寫 SD 卡）
+    init: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    pids_limit: 32
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "3"

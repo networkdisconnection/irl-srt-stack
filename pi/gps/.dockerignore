@@ -1,0 +1,3 @@
+# build context 只需要 app.py;秘密(.env、secrets/)、憑證(mtls/)和資料(data/)都不送進 docker build
+*
+!app.py

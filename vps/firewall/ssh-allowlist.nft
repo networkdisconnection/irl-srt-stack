@@ -1,0 +1,52 @@
+#!/usr/sbin/nft -f
+# ssh-allowlist: tcp/22 source allowlist for the VPS.
+# Only inbound tcp/22 is filtered. Everything else (Cloudflare tunnel, Docker, apt, SRT, HTTPS)
+# is untouched here: base chain policy is accept. host-firewall.nft handles the other ports.
+#
+# The country list lives in /etc/ssh-allowlist/country-v4.nft. It is generated, not stored in git:
+#   python3 make-country-set.py --country TW -o country-v4.nft
+#   sudo install -m 644 country-v4.nft /etc/ssh-allowlist/country-v4.nft
+#
+# check (no changes): sudo nft -c -f /etc/ssh-allowlist/ssh-allowlist.nft
+# load / reload     : sudo nft -f /etc/ssh-allowlist/ssh-allowlist.nft   (atomic, touches only this table;
+#                     a reload empties extra_v4)
+# remove            : sudo nft destroy table inet ssh_allowlist
+# counters          : sudo nft list chain inet ssh_allowlist ssh_gate
+# one extra IP      : sudo nft add element inet ssh_allowlist extra_v4 { 203.0.113.7 timeout 12h }
+# Never enable nftables.service: the stock /etc/nftables.conf starts with "flush ruleset"
+# and would wipe Docker's rules.
+
+include "/etc/ssh-allowlist/country-v4.nft"
+
+destroy table inet ssh_allowlist
+
+table inet ssh_allowlist {
+	# Allowed countries (RIR delegated stats, see make-country-set.py). Covers a home connection
+	# with a dynamic IP and the mobile networks of that country.
+	set country_v4 {
+		type ipv4_addr
+		flags interval
+		auto-merge
+		elements = $ALLOW_COUNTRY_V4
+	}
+
+	# Single addresses added by hand, ideally with a timeout.
+	set extra_v4 {
+		type ipv4_addr
+		flags timeout
+	}
+
+	chain input {
+		type filter hook input priority filter - 5; policy accept;
+		tcp dport 22 jump ssh_gate
+	}
+
+	chain ssh_gate {
+		ct state established counter accept comment "sessions that are already open"
+		iifname "lo" counter accept comment "the VPS itself, also via its own public IP"
+		iifname "br-*" ip saddr 172.16.0.0/12 counter accept comment "Docker bridge: cloudflared, i.e. ssh via Cloudflare Access"
+		ip saddr @country_v4 counter accept comment "allowed countries"
+		ip saddr @extra_v4 counter accept comment "manual additions"
+		counter drop comment "everyone else, IPv6 included"
+	}
+}

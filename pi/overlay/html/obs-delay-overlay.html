@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8" />
+<!-- 資料只從這一頁自己的來源讀(Pi 的 8097:MediaMTX 唯讀閘道,見 overlay.conf)。
+     就算統計被塞了東西進來,也載不進外部資源、也送不出去。 -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'">
+<title>IRL Delay Overlay</title>
+<style>
+  /* 版面刻意跟 irl-telemetry.html 用同一組數值,兩條才會對齊成一整套 */
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{background:transparent;overflow:hidden}
+  body{
+    /* 跟遙測條同一套字形與字級,兩條要看起來是一組的 */
+    font-family:"Microsoft JhengHei UI","Noto Sans TC","PingFang TC",system-ui,sans-serif;
+    /* 上緣 25px:場景項目放在 y=0 時,剛好跟左上遙測條(y=12 + 內距 13)齊高。
+       寫在這裡而不是靠場景座標,OBS 重寫場景檔也沖不掉。 */
+    display:flex;align-items:flex-start;justify-content:flex-end;padding:25px 13px 13px;
+  }
+  #bar{
+    display:inline-flex;align-items:stretch;
+    background:rgba(8,10,14,.74);border:1px solid rgba(255,255,255,.12);
+    border-radius:16px;box-shadow:0 6px 28px rgba(0,0,0,.5);
+    backdrop-filter:blur(6px);overflow:hidden;white-space:nowrap;
+    transition:opacity .4s;
+  }
+  .seg{display:flex;align-items:center;gap:16px;padding:16px 26px;
+       border-left:1px solid rgba(255,255,255,.12);transition:opacity .3s}
+  .seg:first-child{border-left:none}
+  .col{display:flex;flex-direction:column;gap:2px;line-height:1.1}
+  .k{font-size:20px;font-weight:500;letter-spacing:.04em;color:rgba(255,255,255,.62)}
+  .v{font-size:50px;font-weight:700;color:#f2f5f8;font-variant-numeric:tabular-nums;
+     letter-spacing:-.01em;transition:color .3s}
+  .v small{font-size:25px;font-weight:600;opacity:.6;margin-left:3px}
+  /* 這行是給你自己在監看螢幕上讀的診斷資訊,不為手機放大 */
+  .sub{font-size:16px;color:rgba(255,255,255,.5)}
+  .dot{width:18px;height:18px;border-radius:50%;flex:none;
+       background:var(--accent,#3ba55d);box-shadow:0 0 15px var(--accent,#3ba55d)}
+  .live .dot{animation:pulse 1.6s ease-in-out infinite}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+  #v-lag{color:var(--accent,#3ba55d)}
+  .stale{opacity:.35}
+  #bar.off .seg.hide-off{display:none}
+  /* 正在推流的是哪一邊:VPS(方案 B)或 家(Pi,WireGuard 備援)。離線時不顯示 */
+  .src{align-self:center;font-size:20px;font-weight:700;line-height:1;padding:6px 10px;border-radius:9px;
+       color:#fff;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.35);
+       text-shadow:0 1px 2px rgba(0,0,0,.85)}
+  .src:empty,#bar.off .src{display:none}
+
+/* legible-v1:亮背景下也讀得清楚 */
+#bar{background:rgba(6,8,12,.9);border-color:rgba(255,255,255,.22);box-shadow:0 4px 18px rgba(0,0,0,.55)}
+.seg{border-left-color:rgba(255,255,255,.2)}
+.k{color:rgba(255,255,255,.92);font-weight:700;font-size:22px;text-shadow:0 1px 2px rgba(0,0,0,.85)}
+.v{color:#fff;text-shadow:0 2px 3px rgba(0,0,0,.8)}
+.v small{opacity:.85}
+.sub{color:rgba(255,255,255,.82);font-weight:600;text-shadow:0 1px 2px rgba(0,0,0,.85)}
+</style>
+</head>
+<body>
+<div id="bar">
+  <div class="seg"><span class="src" id="src"></span><span class="dot" id="dot"></span>
+    <div class="col"><span class="k" id="k-lag">延遲</span>
+      <span class="v" id="v-lag">--<small>s</small></span>
+      <span class="sub" id="s-lag">連線中</span></div></div>
+
+  <div class="seg hide-off" id="seg-rate">
+    <div class="col"><span class="k">碼率</span>
+      <span class="v" id="v-rate">--<small>kb/s</small></span>
+      <span class="sub" id="s-rate">--</span></div></div>
+</div>
+
+<script>
+"use strict";
+// ── VPS 路徑額外延遲(秒)──────────────────────────────────────────────
+// 走 VPS 時,OBS 還要再從 VPS 拉一段流,觀眾看到的會比經 Pi 晚一點。
+// 0.5 是「預估值」,還沒實測。之後用鏡子法各量一次(經 VPS、經家),再把這個值和
+// 下面 CONFIG 的 srtViewerBaseline、srtBaselineLag 一起改成實測值。
+// 只在最左邊標「VPS」時加進「觀眾延遲」;標「家」和其他顯示都不變。
+const VPS_EXTRA_DELAY = 0.5;
+
+/* 資料只來自你自己 Pi 上的 MediaMTX,沒有第三方、沒有 CDN。
+   MediaMTX 的 API 只綁 Pi 本機;這一頁讀的是 8097(就是這一頁自己的來源)唯讀轉發的
+   網址,跟 NOALBS 讀的是同一組:
+     SRT (Moblin)  → v3/paths/get/irl,來源是 SRT 時再讀 v3/srtconns/get/<連線編號>
+     VPS(方案 B)  → vps/ 開頭的同一組 SRT 網址(8097 經 mTLS 轉到 VPS 上的 MediaMTX)
+   網址都是相對的(同源),所以 CSP 的 connect-src 只要 'self'。
+   顯示順序:VPS → Pi 的 SRT → NO SIGNAL。VPS 有人推就優先顯示 VPS,最左邊標「VPS」;
+   顯示 Pi 的時候標「家」;兩邊都沒有就是 NO SIGNAL。VPS 自己跑一條讀取迴圈(vpsLoop),
+   不拖慢 Pi 那條。
+   Pi 的 RTMP 已經停用,這一頁不讀 RTMP 那條路徑。
+   所有塞進畫面的字都走 textContent,不用 innerHTML —— 編碼、解析度最初來自手機
+   送來的串流,屬於不可信輸入。 */
+const CONFIG = {
+  interval: 1000,
+  // 每次讀取最多等這麼久。Pi 沒回應時 fetch 可能卡很久,這段期間畫面會停在
+  // 最後一次的綠燈;有了上限,幾秒內就會改成「讀不到統計」。
+  timeout:  2500,
+
+  // ── SRT(Moblin)──────────────────────────────────────
+  // 先讀路徑:有人推流時 source 會寫是哪一種連線、編號多少;是 SRT 就再用編號
+  // 讀那條連線的品質。
+  srt: {
+    pathUrl: "v3/paths/get/irl",
+    connUrl: "v3/srtconns/get/",   // 後面接連線編號
+    window:  10,   // 秒。染色看的是最近這段時間有沒有丟棄、補回了多少
+  },
+
+  // ── VPS(方案 B)的 SRT ───────────────────────────────
+  // 跟上面同一組網址,前面加 vps/:8097 經 mTLS 轉到 VPS 上的 MediaMTX。
+  vps: {
+    pathUrl: "vps/v3/paths/get/irl",
+    connUrl: "vps/v3/srtconns/get/",   // 後面接連線編號
+    fresh:   3000,   // 毫秒。VPS 的結果超過這麼久沒有更新,就當成讀不到
+  },
+
+  // 碼率取最近這幾秒的平均:每秒相減的數字會跟著關鍵影格忽大忽小,不平均的話數字會一直跳。
+  rateWindow: 3,
+
+  ceiling: 120,   // 秒。SRT 緩衝超過這個值視為欄位語意不符,改顯示上線時間而不是假數字
+
+  // ── 觀眾端延遲(只有 SRT 有)──────────────────────────
+  // 統計只看得到「手機到 Pi」這一段。OBS 的媒體緩衝、Twitch 的轉檔與封裝、
+  // 播放器自己的緩衝,全都在統計看不到的地方,而且加起來才是大頭。
+  // 所以做法是:用 delay.html 實測一次總延遲當基準,之後即時追蹤手機那段的
+  // 變化量疊上去。
+  // 早期(RTMP 時代)用兩個獨立方法量出同一個數字:
+  //   鏡子法(鏡頭對著開著 Twitch 的螢幕拍):外層計時器 0:00:43、被拍進畫面那層
+  //   0:00:40 → 鏡頭到觀眾共 3.0 秒,當下手機端 0.3 秒。
+  //   Twitch 影片統計:實況主延遲 2.19 秒(其中播放器緩衝就佔 2.03 秒)。
+  //   拆解 → 手機 0.3 + Pi/OBS 0.5 + Twitch 2.2 = 3.0,兩邊吻合。
+  // SRT 的延遲是固定的:Moblin 設多少緩衝(Latency),MediaMTX 就固定晚多少才交出去,
+  // 再加上單程網路時間(約 RTT/2)。緩衝設成別的值,就照跟 srtBaselineLag 的差值平移。
+  // 目前是 6.8(延遲拆解見 docs/latency.md):Pocket 4 經 VPS 共約 7.3 秒 =
+  //   SRT 2.0 + VPS 層 0.5 + OBS 0.5 + OBS 音訊緩衝 0.9 + Twitch 2.2 + Pocket 1.2;
+  //   扣掉另外加的 VPS_EXTRA_DELAY 0.5 → 6.8。手機鏡頭或 Mac 沒有 Pocket 那 1.2 秒。
+  //   Pocket 的 1.2 秒還沒實測。只用早期那次實測推算的話是 3.0 − 0.3 + 2.0 ≈ 4.7。
+  // 用鏡子法實測過之後,總延遲填 srtViewerBaseline、當下浮層顯示的 SRT 緩衝填 srtBaselineLag。
+  srtViewerBaseline: 6.8,  // 秒。填 0 就只顯示 SRT 緩衝
+  srtBaselineLag:    2.0,
+};
+
+const $ = id => document.getElementById(id);
+const bar = $("bar");
+const GREEN = "#3ba55d", YELLOW = "#e3a008", RED = "#e5484d", GRAY = "#8b949e";
+
+function paint(c){ bar.style.setProperty("--accent", c); }
+
+const fnum = v => (typeof v === "number" && Number.isFinite(v)) ? v : null;   // JSON 的數字欄位
+const cnt  = v => Math.max(0, fnum(v) || 0);                                  // 累計計數器,缺了當 0
+// 白名單:只放行乾淨的格式
+const dim  = s => (/^\d{1,5}$/.test(s || "") ? s : null);
+const word = s => (/^[\w .+-]{1,24}$/.test(s || "") ? s : null);
+const CONN_ID = /^[0-9a-f-]{36}$/;   // 跟 overlay.conf 放行的格式一樣
+
+function val(el, text, unit){
+  el.textContent = text;
+  if(unit){ const s = document.createElement("small"); s.textContent = unit; el.appendChild(s); }
+}
+
+// side:"VPS" 或 "家",標在最左邊,一眼看出現在是哪一條路在推
+function live(side){
+  bar.classList.add("live"); bar.classList.remove("off");
+  $("v-lag").style.fontSize = "";
+  $("src").textContent = side || "";
+}
+
+function offline(msg, accent, note){
+  bar.classList.remove("live"); bar.classList.add("off");
+  $("src").textContent = "";
+  paint(accent);
+  $("k-lag").textContent = "訊號";
+  val($("v-lag"), msg, null);
+  $("v-lag").style.fontSize = "44px";
+  $("s-lag").textContent = note || "";
+}
+
+function hhmmss(ms){
+  const s = Math.floor((ms || 0) / 1000);
+  const p = n => String(n).padStart(2, "0");
+  return `${p(Math.floor(s/3600))}:${p(Math.floor(s%3600/60))}:${p(s%60)}`;
+}
+
+// 上線時間用的時鐘:8 個字,用 50px 會把整條撐到超過來源寬度,縮一級
+function showClock(label, ms){
+  $("k-lag").textContent = label;
+  $("v-lag").style.fontSize = "40px";
+  val($("v-lag"), hhmmss(Number.isFinite(ms) ? Math.max(0, ms) : 0), null);
+}
+
+function showRate(kbps){
+  if(kbps === null){ val($("v-rate"), "--", "kb/s"); return; }
+  val($("v-rate"),
+      kbps >= 10000 ? (kbps/1000).toFixed(1) : Math.round(kbps).toLocaleString("en-US"),
+      kbps >= 10000 ? "Mb/s" : "kb/s");
+}
+
+// 讀一個網址的 JSON,最多等 CONFIG.timeout(連內容一起)。HTTP 錯誤丟出帶 status 的例外。
+async function getJSON(url){
+  const opt = { cache: "no-store" };
+  let timer = null;
+  if(typeof AbortSignal !== "undefined" && AbortSignal.timeout){
+    opt.signal = AbortSignal.timeout(CONFIG.timeout);
+  }else if(typeof AbortController !== "undefined"){
+    const ac = new AbortController();
+    opt.signal = ac.signal;
+    timer = setTimeout(() => ac.abort(), CONFIG.timeout);
+  }
+  try{
+    const r = await fetch(url, opt);
+    if(!r.ok){ const e = new Error("HTTP " + r.status); e.status = r.status; throw e; }
+    return await r.json();
+  }finally{
+    if(timer) clearTimeout(timer);
+  }
+}
+
+// 一條路徑的狀態:{ path } 有人在推(path 是 MediaMTX 回的物件)、{ path: null } 沒人在推、
+// { err, status } 讀不到。MediaMTX 沒在跑時閘道回 404(overlay.conf 為了 NOALBS 這樣設的)。
+async function readPath(url){
+  try{
+    const p = await getJSON(url);
+    return { path: (p && p.ready && p.source) ? p : null };
+  }catch(e){
+    return { path: null, err: true, status: e.status || 0 };
+  }
+}
+
+// SRT 連線的品質統計;來源不是 SRT、或讀不到就是 null
+async function readSrtConn(path, connUrl){
+  const id = String(path.source.id || "");
+  // 編號先過格式檢查才接進網址;8097 那邊也只放行這個格式
+  if(path.source.type !== "srtConn" || !CONN_ID.test(id)) return null;
+  // 手機剛好在這一秒換網路重連的話,這條連線可能已經不在了(404);下一秒就會讀到新的
+  const c = await getJSON(connUrl + id).catch(() => null);
+  return (c && c.id === id) ? c : null;
+}
+
+/* ══ 碼率 ══════════════════════════════════════════════════════════════
+   用 MediaMTX 收到的影音資料量(路徑的 inboundBytes,1.21 以前叫 bytesReceived)自己算,
+   取最近 rateWindow 秒的平均。不用 SRT 連線層的位元組數 —— 那個包含重傳,網路越差
+   重傳越多、數字反而越大,不能拿來看畫質。換了推流端(重連)就重新算。 */
+let rate = null;   // { key, samples:[{t, bytes}] }
+
+function bitrate(key, path){
+  const bytes = fnum(path.inboundBytes) ?? fnum(path.bytesReceived);
+  if(bytes === null){ rate = null; return null; }
+  const now = performance.now();
+  if(!rate || rate.key !== key) rate = { key, samples: [] };
+  const S = rate.samples;
+  if(S.length && bytes < S[S.length - 1].bytes) S.length = 0;   // 計數器倒退 = 串流重建
+  S.push({ t: now, bytes });
+  while(S.length > 2 && now - S[0].t > CONFIG.rateWindow * 1000) S.shift();
+  if(S.length < 2) return null;
+  const a = S[0], b = S[S.length - 1];
+  return b.t > a.t ? (b.bytes - a.bytes) * 8 / (b.t - a.t) : null;   // bytes/ms × 8 = kb/s
+}
+
+// 解析度 / 編碼是 MediaMTX 自己從串流裡解出來的;一樣過白名單
+const CODEC = new Map([["MPEG-4 Audio", "AAC"], ["MPEG-1/2 Audio", "MP3"],
+                       ["MPEG-4 Video", "MPEG-4"], ["MPEG-1/2 Video", "MPEG-2"]]);
+const codecName = t => t ? (CODEC.get(t.codec) || word(t.codec)) : null;
+
+function showTracks(path){
+  const tracks = Array.isArray(path.tracks2) ? path.tracks2 : [];
+  const props  = t => (t && t.codecProps) || {};
+  const v = tracks.find(t => fnum(props(t).width) !== null);
+  const a = tracks.find(t => fnum(props(t).sampleRate) !== null);
+  const w = v ? dim(String(props(v).width)) : null, h = v ? dim(String(props(v).height)) : null;
+  const cd = [codecName(v), codecName(a)].filter(Boolean).join(" / ");
+  $("s-rate").textContent = [w && h ? `${w}×${h}` : null, cd].filter(Boolean).join("　") || "--";
+}
+
+/* ══ SRT ═══════════════════════════════════════════════════════════════
+   SRT 的延遲是固定的:Moblin 設多少緩衝,MediaMTX 就固定晚多少才交出去。網路變差時
+   它不會像 RTMP 那樣越積越長,而是在緩衝時間內重傳;來不及補回的封包直接丟掉,
+   觀眾看到的是破圖或卡一下。所以延遲那格的數字不會動,染色改看兩件事:
+     紅:最近 window 秒內有丟棄(packetsReceivedDrop 增加)—— 觀眾已經看到了
+     黃:照現在的 RTT 和遺失率,緩衝不夠時間重傳(或遺失率超過 10%)—— 快出事了
+   「緩衝至少要是 RTT 的幾倍」取自 Haivision 的 SRT Deployment Guide,遺失率越高
+   要越多倍。高遺失率那幾格各版文件的數字對不太上,這裡只取前四格。 */
+const RTT_MULT = [[1, 3], [3, 4], [7, 6], [10, 8]];   // [遺失率 % 上限, 倍數]
+
+function srtHealth(latMs, rtt, lossPct, drops){
+  if(drops > 0) return RED;
+  if(lossPct > 10) return YELLOW;
+  const mult = RTT_MULT.find(r => lossPct <= r[0])[1];
+  return (rtt !== null && rtt * mult > latMs) ? YELLOW : GREEN;
+}
+
+let srtHist = null;   // { id, samples:[{t, recv, loss, drop}] } 最近 window 秒的累計計數器
+
+// path 一定有;c 是那條 SRT 連線的統計,讀不到就是 null。
+// 連線統計裡的 remoteAddr 是手機的位址(WireGuard 或公網),不顯示。
+function showSrt(path, c, side){
+  live(side);
+  const now = performance.now();
+  const id  = String(path.source.id || "");
+
+  // ── 延遲 ──────────────────────────────────────────────
+  const latMs = c ? fnum(c.msReceiveTsbPdDelay) : null;   // 雙方協商後的 SRT 緩衝,就是 Moblin 設的 Latency
+  const rtt   = c ? fnum(c.msRTT) : null;
+  const upMs  = Date.now() - Date.parse((c && c.created) || path.readyTime);
+  // 超出這個範圍就是欄位語意跟預期不同,寧可不顯示也不要秀一個假數字
+  const sane  = latMs !== null && latMs >= 20 && latMs <= CONFIG.ceiling * 1000;
+
+  if(sane){
+    // 最近 window 秒的丟棄 / 補回。計數器是這條連線從頭累計的;浮層重新整理時,
+    // 連線可能已經跑了一小時,所以染色只看這段時間內的增量,不看累計值。
+    // 換了連線(重連)就重新算。
+    if(!srtHist || srtHist.id !== id) srtHist = { id, samples: [] };
+    const S = srtHist.samples;
+    const cur = { t: now, recv: cnt(c.packetsReceivedUnique),
+                  loss: cnt(c.packetsReceivedLoss), drop: cnt(c.packetsReceivedDrop) };
+    S.push(cur);
+    while(S.length > 1 && now - S[0].t > CONFIG.srt.window * 1000) S.shift();
+    const d = k => Math.max(0, cur[k] - S[0][k]);
+    const lossPct = d("recv") > 0 ? d("loss") / d("recv") * 100 : 0;
+
+    const lag = latMs / 1000;
+    paint(srtHealth(latMs, rtt, lossPct, d("drop")));
+    const sub = [];
+    if(CONFIG.srtViewerBaseline > 0){
+      // 走 VPS 時多加 VPS_EXTRA_DELAY(見 script 開頭)
+      const viewer = Math.max(0, CONFIG.srtViewerBaseline + (lag - CONFIG.srtBaselineLag)
+                                 + (side === "VPS" ? VPS_EXTRA_DELAY : 0));
+      $("k-lag").textContent = "觀眾延遲";
+      val($("v-lag"), "≈" + viewer.toFixed(1), "s");
+      sub.push(`SRT ${lag.toFixed(1)}s`);
+    }else{
+      $("k-lag").textContent = "SRT 延遲";
+      val($("v-lag"), lag.toFixed(1), "s");
+      if(Number.isFinite(upMs)) sub.push(`已上線 ${hhmmss(Math.max(0, upMs))}`);
+    }
+    if(rtt !== null) sub.push(`RTT ${Math.round(rtt)}ms`);
+    // 後面最多只再多一項:條是靠右對齊的,小字太長會把整條往左撐出來源的範圍
+    //   丟棄 = 最近 window 秒內有幾個封包沒補回來 —— 觀眾看到破圖,點也是紅的
+    //   補回 = 最近 window 秒內有多少比例的封包要靠重傳;行動網路有一點是正常的,1% 以上才寫
+    if(d("drop") > 0) sub.push(`丟棄 ${d("drop")}`);
+    else if(lossPct >= 1) sub.push(`補回 ${lossPct.toFixed(lossPct < 10 ? 1 : 0)}%`);
+    $("s-lag").textContent = sub.join("　");
+  }else{
+    paint(GRAY);
+    showClock("已上線", upMs);
+    srtHist = null;
+    $("s-lag").textContent = c ? "延遲讀數異常"
+                           : path.source.type === "srtConn" ? "SRT 連線統計讀不到" : "此來源無延遲欄位";
+  }
+
+  // ── 碼率 ──────────────────────────────────────────────
+  let kbps = bitrate(side + "|srt|" + id, path);
+  // 剛連上還沒有前一筆可以相減,先用 SRT 自己估的接收速率頂著
+  if(kbps === null && c) kbps = Math.max(0, fnum(c.mbpsReceiveRate) || 0) * 1000;
+  showRate(kbps);
+  showTracks(path);
+}
+
+/* ══ VPS:自己一條讀取迴圈 ════════════════════════════════════════════════
+   VPS 在網際網路另一頭,一次要讀兩個網址,連不到時還要等到逾時。讓它自己
+   每秒讀一次,tick 只拿最近一次的結果,Pi 那兩條的更新速度就跟以前一樣。 */
+let vps = { path: null, conn: null, at: 0 };   // 最近一次讀到的 VPS 狀態
+let vpsShown = 0;                               // 畫面上現在是哪一次讀到的 VPS 結果
+
+(async function vpsLoop(){
+  try{
+    const v = await readPath(CONFIG.vps.pathUrl);
+    const conn = v.path ? await readSrtConn(v.path, CONFIG.vps.connUrl) : null;
+    vps = { path: v.path, conn, at: performance.now() };
+  }catch(e){ /* 任何意外都不要讓迴圈停掉 */ }
+  setTimeout(vpsLoop, CONFIG.interval);
+})();
+
+/* ══ 每秒一輪:VPS 優先 → Pi 的 SRT → NO SIGNAL ═══════════════════════════ */
+async function tick(){
+  const s = await readPath(CONFIG.srt.pathUrl);
+  // VPS 有人推、而且結果夠新,就顯示 VPS。同一次的結果只顯示一次,碼率和丟棄統計才不會重複取樣。
+  if(vps.path && performance.now() - vps.at < CONFIG.vps.fresh){
+    if(vps.at !== vpsShown){ vpsShown = vps.at; showSrt(vps.path, vps.conn, "VPS"); }
+    return;
+  }
+  vpsShown = 0;
+  if(s.path){ showSrt(s.path, await readSrtConn(s.path, CONFIG.srt.connUrl), "家"); return; }
+
+  srtHist = null; rate = null;
+  if(s.err){
+    // 讀不到。404 = MediaMTX 沒在跑(閘道把 502 換成 404);
+    // 其他(逾時、連不上)= Pi 或網路有狀況
+    if(s.status === 404) offline("NO SIGNAL", RED, "MediaMTX 沒有回應");
+    else offline("讀不到統計", RED, "");
+    return;
+  }
+  // 讀得到,確實沒有人在推
+  offline("NO SIGNAL", RED, "");
+}
+
+(async function loop(){
+  try{ await tick(); }catch(e){ /* 任何意外都不要讓迴圈停掉 */ }
+  setTimeout(loop, CONFIG.interval);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+[Unit]
+Description=每天 09:00 左右檢查 Cloudflare token 的到期日（irl-cf-token-watch）
+
+[Timer]
+OnCalendar=*-*-* 09:00:00
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

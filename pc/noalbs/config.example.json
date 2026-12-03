@@ -1,0 +1,119 @@
+{
+  "user": {
+    "id": null,
+    "name": "<TWITCH_USERNAME>",
+    "passwordHash": null
+  },
+  "switcher": {
+    "bitrateSwitcherEnabled": true,
+    "onlySwitchWhenStreaming": true,
+    "instantlySwitchOnRecover": true,
+    "autoSwitchNotification": true,
+    "retryAttempts": 10,
+    "triggers": {
+      "low": 1200,
+      "rtt": 4500,
+      "offline": 500,
+      "rttOffline": 5000
+    },
+    "switchingScenes": {
+      "normal": "IRL",
+      "low": "lowB",
+      "offline": "BRB"
+    },
+    "streamServers": [
+      {
+        "streamServer": {
+          "type": "Mediamtx",
+          "statsUrl": "http://<PI_IP>:8096/v3/paths/get/irl",
+          "auth": null
+        },
+        "name": "vps-srt",
+        "priority": 0,
+        "overrideScenes": null,
+        "dependsOn": null,
+        "enabled": true
+      },
+      {
+        "streamServer": {
+          "type": "Mediamtx",
+          "statsUrl": "http://<PI_IP>:8097/v3/paths/get/irl",
+          "auth": null
+        },
+        "name": "mediamtx-srt",
+        "priority": 1,
+        "overrideScenes": null,
+        "dependsOn": null,
+        "enabled": true
+      }
+    ]
+  },
+  "software": {
+    "type": "Obs",
+    "host": "localhost",
+    "password": "<OBS_WEBSOCKET_PASSWORD>",
+    "port": 4455,
+    "collections": null
+  },
+  "chat": {
+    "platform": "Twitch",
+    "username": "<TWITCH_USERNAME>",
+    "admins": [
+      "<TWITCH_USERNAME>"
+    ],
+    "ignoreUsers": [],
+    "language": "ZHTW",
+    "prefix": "!",
+    "enablePublicCommands": false,
+    "enableModCommands": true,
+    "enableAutoStopStreamOnHostOrRaid": true,
+    "announceRaidOnAutoStop": true,
+    "commands": {
+      "Fix": {
+        "permission": "Mod",
+        "userPermissions": null,
+        "alias": [
+          "f"
+        ]
+      },
+      "PrivacyScene": {
+        "permission": "Admin",
+        "userPermissions": null,
+        "alias": [
+          "leave",
+          "brb"
+        ]
+      },
+      "Switch": {
+        "permission": "Mod",
+        "userPermissions": null,
+        "alias": [
+          "ss"
+        ]
+      },
+      "Bitrate": {
+        "permission": "Mod",
+        "userPermissions": null,
+        "alias": [
+          "b"
+        ]
+      }
+    }
+  },
+  "optionalScenes": {
+    "starting": "Starting",
+    "ending": "Ending",
+    "privacy": "Leave",
+    "refresh": null
+  },
+  "optionalOptions": {
+    "twitchTranscodingCheck": false,
+    "twitchTranscodingRetries": 5,
+    "twitchTranscodingDelaySeconds": 15,
+    "offlineTimeout": 30,
+    "recordWhileStreaming": false,
+    "switchToStartingSceneOnStreamStart": true,
+    "switchFromStartingSceneToLiveScene": true
+  },
+  "logToFile": true
+}

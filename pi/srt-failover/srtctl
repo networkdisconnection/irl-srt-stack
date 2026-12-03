@@ -1,0 +1,12 @@
+#!/bin/sh
+# SRT 自動切換的管理指令（IRL 方案 B 第 4 階段）
+#   ./srtctl status       目前指向哪裡、VPS 和家裡是否正常、上次切換的時間
+#   ./srtctl force-home   強制指向家裡（家裡的 MediaMTX 不正常時，仍然不會切過去）
+#   ./srtctl force-vps    強制指向 VPS（例如要停掉 overlay 超過 30 秒、或家裡的 MediaMTX 要維修時）
+#   ./srtctl auto         回到自動模式
+# 強制模式重啟後仍然有效，用完記得 ./srtctl auto。
+case "$1" in
+  status|force-home|force-vps|auto) ;;
+  *) echo "用法：$0 status | force-home | force-vps | auto"; exit 2 ;;
+esac
+exec docker exec srt-failover python3 -I -B /app/failover.py "$1"

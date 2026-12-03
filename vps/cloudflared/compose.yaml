@@ -1,0 +1,22 @@
+# Cloudflare Tunnel(VPS):管理用的 SSH 經 Cloudflare Access 進來(ssh vps → cloudflared access ssh → 這條通道)。
+# token 放在 .env 的 TUNNEL_TOKEN(cloudflared 的 --token 會讀這個環境變數),不寫在命令列或這個檔案裡。
+# 在 Cloudflare Zero Trust → Networks → Tunnels 建立通道,複製 token。Public hostname 的服務填
+# ssh://<proxy_net 的閘道 IP>:22(容器裡的 localhost 是容器自己;閘道 IP 用
+# docker network inspect proxy_net 查,例如 172.19.0.1)。
+# 主機防火牆(vps/firewall/ssh-allowlist.nft)放行 Docker bridge 網段連 22,通道才連得到 sshd。
+services:
+  cloudflared:
+    # 釘版本和多架構 digest。升級時改成新版本的 tag@digest,再 pull、up -d。
+    image: cloudflare/cloudflared:2026.11.1@sha256:e613aadbc2d9511785d2e67a86b0c8ac18dd63a3f9af0d06faf04cbfdcb35f2d
+    container_name: cloudflared
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: "${TUNNEL_TOKEN:?請在 .env 設定 TUNNEL_TOKEN}"
+    networks:
+      - proxy_net
+
+networks:
+  proxy_net:
+    name: proxy_net
+    driver: bridge

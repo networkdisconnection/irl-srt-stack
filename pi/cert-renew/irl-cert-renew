@@ -1,0 +1,207 @@
+#!/bin/bash
+# irl-cert-renew：IRL 方案 B，Pi 連 VPS hub 用的 mTLS 用戶端憑證，到期前自動更新。
+#
+# systemd 的 irl-cert-renew.timer 每天 04:30 左右執行一次，到期前 10 天內才會真的更新：
+#   1. 用 Pi 上的私有 CA（/home/admin/.config/irl-hub-ca）簽一張新的：新的金鑰（P-256），有效 730 天，
+#      但不會超過 CA 本身的期限。VPS 那邊不用改，hub 信任的是這個 CA，不是個別的憑證。
+#   2. 先確認 VPS 的 hub 接受新憑證；不接受就不換。
+#   3. 舊的備份到 /var/backups/irl-certs/<時間>-<名稱>/，新的原地寫入（單檔掛載照常有效），擁有者和權限不變。
+#   4. 讓用它的服務重新載入：
+#        pi-hub-client → overlay 的 nginx reload（不會中斷）
+#        pi-gps        → 重啟 gps 容器。gps 只在啟動時讀一次憑證，重啟會清掉記憶體裡的地圖軌跡，
+#                        所以有人在推流時先不更新，隔天再試（剩不到 1 天時就不等了）。
+#   5. 確認服務用上了新憑證；不行就換回舊的（舊的還沒到期）。
+# CA 本身剩不到 365 天時，每次執行都會在 log 裡提醒。CA 要手動換，VPS 的 Caddy 也要跟著換 ca.crt。
+#
+# 用法：sudo irl-cert-renew                 檢查，需要時才更新（timer 用這個）
+#       sudo irl-cert-renew --check         只列出到期日（含 Cloudflare token），不改任何東西
+#       sudo irl-cert-renew --force <名稱>  不管到期日，現在就更新這一張（pi-hub-client 或 pi-gps）
+# log：journalctl -u irl-cert-renew
+set -euo pipefail
+umask 077
+
+CA_DIR=${CA_DIR:-/home/admin/.config/irl-hub-ca}
+BACKUP_ROOT=${BACKUP_ROOT:-/var/backups/irl-certs}
+DAYS_BEFORE=${DAYS_BEFORE:-10}
+VALID_DAYS=${VALID_DAYS:-730}
+CA_WARN_DAYS=${CA_WARN_DAYS:-365}
+HUB=${HUB:-hub.example.com}                         # 實際值放 /etc/default/irl-cert-renew
+KEY_GROUP=${KEY_GROUP:-10101}                       # irlcert：容器用 group_add 讀私鑰
+TOKEN_FILE=${TOKEN_FILE:-/opt/stacks/srt-failover/cf-token}
+VPS_GATEWAY=${VPS_GATEWAY:-http://127.0.0.1:8096}    # Pi overlay 的 :8096（經 mTLS 轉到 VPS 的 hub）
+TEST_MODE=${TEST_MODE:-0}                           # 1 = 沙盒測試：不查推流、不連 VPS、不動服務
+# 名稱:檔案路徑前綴（.crt / .key）:用它的服務
+CERTS=${CERTS:-"pi-hub-client:/opt/stacks/overlay/mtls/pi-hub-client:overlay pi-gps:/opt/stacks/gps/mtls/pi-gps:gps"}
+
+log() { echo "$(date '+%F %T') $*"; }
+end_epoch() { date -d "$(openssl x509 -in "$1" -noout -enddate | cut -d= -f2)" +%s; }
+days_left() { echo $(( ($(end_epoch "$1") - $(date +%s)) / 86400 )); }
+end_date() { date -d "@$(end_epoch "$1")" '+%F'; }
+TMPROOT=$(mktemp -d)
+trap 'rm -rf "$TMPROOT"' EXIT
+
+stream_live() {   # 回傳 0 = 有人在推流（Pi 或 VPS）
+  [ "$TEST_MODE" = 1 ] && return 1
+  local p v
+  p=$(curl -s --max-time 3 http://127.0.0.1:9997/v3/paths/list | python3 -I -c \
+      'import json,sys; print(any(i.get("ready") for i in json.load(sys.stdin).get("items", [])))' 2>/dev/null || echo unknown)
+  v=$(curl -s --max-time 6 $VPS_GATEWAY/v3/paths/get/irl | python3 -I -c \
+      'import json,sys; print(json.load(sys.stdin).get("ready"))' 2>/dev/null || echo unknown)
+  [ "$p" = True ] || [ "$v" = True ]
+}
+
+hub_code() {   # 用指定的憑證直接連 hub 的 /health，印出 HTTP 狀態碼；000 = TLS 被拒或連不上
+  curl -s -o /dev/null -w '%{http_code}' --max-time 10 --cert "$1" --key "$2" "https://$HUB/health" 2>/dev/null || true
+}
+
+reload_consumer() {
+  case "$1" in
+    overlay) docker exec overlay nginx -t >/dev/null 2>&1 && docker exec overlay nginx -s reload >/dev/null 2>&1 ;;
+    gps)     docker restart gps >/dev/null ;;
+    *)       return 0 ;;
+  esac
+}
+
+consumer_ok() {   # $1 服務 $2 路徑前綴 $3 重新載入的時間（UTC）
+  local i a b
+  case "$1" in
+    overlay)   # 經 nginx :8096 轉到 hub 的結果，要跟直接用新憑證連 hub 的結果一樣（正常是 200）
+      for i in 1 2 3 4 5; do
+        sleep 2
+        a=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 $VPS_GATEWAY/health 2>/dev/null || true)
+        b=$(hub_code "$2.crt" "$2.key")
+        [ "$b" != 000 ] && [ "$a" = "$b" ] && return 0
+      done
+      return 1 ;;
+    gps)       # gps 重啟後要記到「已連上 VPS 的暫存服務」
+      for i in $(seq 1 20); do
+        sleep 2
+        docker logs --since "$3" gps 2>&1 | grep -q '\[upstream\] 已連上' && return 0
+        docker logs --since "$3" gps 2>&1 | grep -qE '\[upstream\] (連不到|用戶端憑證讀不到)' && return 1
+      done
+      return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+restore() {   # $1 備份目錄 $2 路徑前綴：原地寫回舊的
+  local n
+  n=$(basename "$2")
+  cat "$1/$n.key" > "$2.key"
+  cat "$1/$n.crt" > "$2.crt"
+}
+
+renew_one() {   # $1 名稱 $2 路徑前綴 $3 服務 $4 舊的剩幾天
+  local name=$1 base=$2 consumer=$3 left=$4 t days bak since code
+  t="$TMPROOT/$name"; mkdir -p "$t"
+  days=$VALID_DAYS
+  [ $((CA_LEFT - 1)) -lt "$days" ] && days=$((CA_LEFT - 1))
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$t/key.pem" 2>/dev/null
+  openssl req -new -key "$t/key.pem" -subj "/CN=$name" -out "$t/csr.pem"
+  openssl x509 -req -in "$t/csr.pem" -CA "$CA_DIR/ca.crt" -CAkey "$CA_DIR/ca.key" \
+      -set_serial "0x$(openssl rand -hex 16)" -days "$days" -sha256 -extfile "$CA_DIR/client.ext" -out "$t/crt.pem" 2>/dev/null
+  if ! openssl verify -CAfile "$CA_DIR/ca.crt" "$t/crt.pem" >/dev/null 2>&1 \
+     || [ "$(openssl x509 -in "$t/crt.pem" -noout -pubkey)" != "$(openssl pkey -in "$t/key.pem" -pubout)" ] \
+     || ! openssl x509 -in "$t/crt.pem" -noout -ext extendedKeyUsage | grep -q 'TLS Web Client Authentication'; then
+    log "錯誤：$name 的新憑證檢查沒過（CA、金鑰配對或用途不對），沒有更換"
+    return 1
+  fi
+  if [ "$TEST_MODE" != 1 ]; then
+    code=$(hub_code "$t/crt.pem" "$t/key.pem")
+    if [ "$code" = 000 ]; then
+      log "錯誤：VPS 的 hub 不接受（或連不到）$name 的新憑證，沒有更換，明天再試"
+      return 1
+    fi
+  fi
+  mkdir -p "$BACKUP_ROOT"
+  bak=$(mktemp -d "$BACKUP_ROOT/$(date +%Y%m%d-%H%M%S)-$name-XXXX")   # 每次都是新目錄，不會蓋掉舊的備份
+  cp -p "$base.crt" "$base.key" "$bak/"
+  if ! cmp -s "$base.crt" "$bak/$(basename "$base").crt" || ! cmp -s "$base.key" "$bak/$(basename "$base").key"; then
+    log "錯誤：$name 的舊檔備份失敗，沒有更換"
+    return 1
+  fi
+  cat "$t/key.pem" > "$base.key"; chgrp "$KEY_GROUP" "$base.key"; chmod 640 "$base.key"
+  cat "$t/crt.pem" > "$base.crt"; chmod 644 "$base.crt"
+  if ! cmp -s "$t/key.pem" "$base.key" || ! cmp -s "$t/crt.pem" "$base.crt"; then
+    restore "$bak" "$base"
+    log "錯誤：$name 寫入後讀回不一致，已換回舊的"
+    return 1
+  fi
+  since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  if [ "${FAIL_AFTER_SWAP:-0}" = 1 ] || { [ "$TEST_MODE" != 1 ] && ! { reload_consumer "$consumer" && consumer_ok "$consumer" "$base" "$since"; }; }; then
+    restore "$bak" "$base"
+    [ "$TEST_MODE" != 1 ] && reload_consumer "$consumer" || true
+    log "錯誤：$name 換上新憑證後 $consumer 不正常，已換回舊的（舊的還剩 $left 天）；舊檔也備份在 $bak"
+    return 1
+  fi
+  log "$name：已更新，舊的剩 $left 天，新的到 $(end_date "$base.crt")；$consumer 已重新載入並確認正常；舊檔備份在 $bak"
+}
+
+mode=renew; force=""
+case "${1:-}" in
+  "") ;;
+  --check) mode=check ;;
+  --force) force=${2:-}
+           echo " $CERTS " | grep -q " $force:" && [ -n "$force" ] || { echo "用法：$0 --force pi-hub-client|pi-gps"; exit 2; } ;;
+  *) echo "用法：$0 [--check | --force pi-hub-client|pi-gps]"; exit 2 ;;
+esac
+[ "$(id -u)" = 0 ] || [ "$TEST_MODE" = 1 ] || { echo "請用 sudo 執行"; exit 1; }
+CA_LEFT=$(days_left "$CA_DIR/ca.crt")
+
+if [ "$mode" = check ]; then
+  printf '%-16s 到期 %s（剩 %d 天；要手動更換）\n' "私有 CA" "$(end_date "$CA_DIR/ca.crt")" "$CA_LEFT"
+  for item in $CERTS; do
+    name=${item%%:*}; rest=${item#*:}; base=${rest%%:*}
+    printf '%-16s 到期 %s（剩 %d 天；剩 %d 天時自動更新）\n' "$name" "$(end_date "$base.crt")" "$(days_left "$base.crt")" "$DAYS_BEFORE"
+  done
+  if [ -r "$TOKEN_FILE" ] && [ "$TEST_MODE" != 1 ]; then
+    python3 -I - "$TOKEN_FILE" <<'EOF'
+import datetime, json, sys, urllib.error, urllib.request
+tok = open(sys.argv[1]).read().strip()
+req = urllib.request.Request("https://api.cloudflare.com/client/v4/user/tokens/verify",
+                             headers={"Authorization": "Bearer " + tok, "User-Agent": "irl-cert-renew/1"})
+try:
+    try:
+        d = json.load(urllib.request.urlopen(req, timeout=10))
+    except urllib.error.HTTPError as e:
+        d = json.load(e)
+    r = d.get("result") or {}
+    if not d.get("success") or r.get("status") != "active":
+        print("Cloudflare token 已經不能用了（%s），請照 docs/operations.md 的步驟換新的" % (r.get("status") or "被拒"))
+    elif r.get("expires_on"):
+        e = datetime.datetime.fromisoformat(r["expires_on"].replace("Z", "+00:00"))
+        left = (e - datetime.datetime.now(datetime.timezone.utc)).days
+        tw = e.astimezone(datetime.timezone(datetime.timedelta(hours=8)))
+        print("%-16s 到期 %s（剩 %d 天；要手動延長，不會自動更新）" % ("Cloudflare token", tw.strftime("%F"), left))
+    else:
+        print("Cloudflare token 沒有設到期日")
+except Exception as ex:
+    print("Cloudflare token 查不到（%s）" % type(ex).__name__)
+EOF
+  fi
+  exit 0
+fi
+
+if [ "$CA_LEFT" -lt "$CA_WARN_DAYS" ]; then
+  log "提醒：私有 CA 剩 $CA_LEFT 天（$(end_date "$CA_DIR/ca.crt") 到期）。CA 要手動更換，VPS 的 Caddy 也要換新的 ca.crt"
+fi
+if [ "$CA_LEFT" -le 1 ]; then
+  log "錯誤：私有 CA 已經到期或快要到期，不能再用它簽用戶端憑證"
+  exit 1
+fi
+rc=0
+for item in $CERTS; do
+  name=${item%%:*}; rest=${item#*:}; base=${rest%%:*}; consumer=${rest#*:}
+  [ -n "$force" ] && [ "$force" != "$name" ] && continue
+  left=$(days_left "$base.crt")
+  if [ -z "$force" ] && [ "$left" -gt "$DAYS_BEFORE" ]; then
+    log "$name：$(end_date "$base.crt") 到期，還有 $left 天，不用更新"
+    continue
+  fi
+  if [ "$consumer" = gps ] && [ "$left" -gt 1 ] && stream_live; then
+    log "$name：剩 $left 天，該更新了，但現在有人在推流（更新要重啟 gps），明天再試"
+    continue
+  fi
+  renew_one "$name" "$base" "$consumer" "$left" || rc=1
+done
+exit $rc

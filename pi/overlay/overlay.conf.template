@@ -1,0 +1,172 @@
+# OBS 浮層伺服器 + MediaMTX 唯讀閘道 + GPS 地圖靜態檔(8097)
+#
+# OBS 33 的瀏覽器來源會擋「本機檔案」頁面連區網,所以浮層一律從這裡用 http 提供。
+# 這裡只放行少數幾個「GET 固定網址」,其他一律 404/403:
+#   · 浮層頁面(四個 HTML)
+#   · /map/   地圖程式庫、樣式、浮層程式(版本固定的靜態檔)
+#   · /tiles/ 地圖圖資(PMTiles,瀏覽器用 Range 分段讀)
+#   · /v3/... MediaMTX API 裡唯讀的兩種網址(NOALBS、串流狀態浮層、GPS 程式用)
+# MediaMTX 的 API 本身只綁 127.0.0.1:9997,而且能改設定;這裡只轉發讀的部分。
+
+# ── VPS 上的 MediaMTX(IRL 方案 B)──────────────────────────
+# 經 mTLS 連 VPS 上的 Caddy(hub.${DOMAIN}),只讀跟 Pi 閘道一樣的兩種網址:
+#   · 8097 的 /vps/v3/...  給串流狀態浮層用(同源)
+#   · 8096 的 /v3/...      給 NOALBS 用(網址跟 8097 的閘道完全一樣,不加前綴)
+# proxy_pass 用變數 + resolver:nginx 啟動和 reload 時不解析這個名字,所以 hub 連不到或 DNS
+# 解析失敗時,nginx 照樣能啟動,8097 原本的頁面和閘道照常運作;VPS 那幾個網址這時回 404
+# (跟 MediaMTX 沒開時一樣,NOALBS 會安靜地當成離線)。
+# 用戶端憑證 /etc/nginx/mtls/ 由 compose.yaml 唯讀掛進來(金鑰 640,root:irlcert(10101),
+# 容器用 group_add 10101 讀;第 2 階段改)。
+map $host $vps_hub {
+    default hub.${DOMAIN};
+}
+
+server {
+    listen 8097;
+    server_name _;
+    root /usr/share/nginx/html;
+    access_log off;
+    server_tokens off;
+
+    allow ${LAN_CIDR};   # 區網(OBS 那台 PC)
+    allow 127.0.0.1;        # Pi 本機
+    allow 172.16.0.0/12;    # Pi 上用 bridge 網路的容器(gps 程式讀推流狀態)
+    deny  all;
+
+    add_header Cache-Control "no-store" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "no-referrer" always;
+
+    # ── 浮層頁面 ───────────────────────────────────────────────────────
+    location = /irl-telemetry.html { }
+    location = /obs-delay-overlay.html { }
+    location = /leave-scene.html { }
+    location = /gps-map.html { }
+
+    # ── GPS 地圖:程式庫(MapLibre、PMTiles)、樣式、浮層程式 ──────────────
+    # .mjs 一定要是 JavaScript 的 MIME type,不然瀏覽器拒絕當成模組載入
+    # (nosniff 之下更是如此)。這裡把型別寫死,不依賴映像內建的 mime.types。
+    location ^~ /map/ {
+        limit_except GET { deny all; }        # GET 也涵蓋 HEAD
+        types {
+            text/javascript  mjs js;
+            text/css         css;
+            application/json json;
+        }
+        default_type application/octet-stream;
+        try_files $uri =404;
+    }
+
+    # ── GPS 地圖圖資:PMTiles 單一大檔,用 Range 只讀需要的那幾段 ──────────
+    location ^~ /tiles/ {
+        limit_except GET { deny all; }
+        types {
+            application/json json;
+        }
+        default_type application/octet-stream;  # .pmtiles
+        try_files $uri =404;
+    }
+
+    # ── MediaMTX 唯讀閘道 ───────────────────────────────────────────────
+    # 路徑狀態:SRT(irl)。NOALBS 用它算碼率。(RTMP 的 live/<金鑰> 在方案 B 第 3 階段停用時刪掉)
+    # MediaMTX 沒開時 nginx 拿到 502,改回 404 —— NOALBS 對 404 是安靜地
+    # 當成離線,對 502 則會每秒在日誌裡噴一行錯誤。
+    location = /v3/paths/get/irl {
+        limit_except GET { deny all; }
+        proxy_pass http://127.0.0.1:9997;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 3s;
+        proxy_intercept_errors on;
+        error_page 502 503 504 =404 /mtx-offline;
+    }
+
+    # SRT 連線品質(RTT、掉包)。NOALBS 讀碼率時發現來源是 SRT,會自己接著讀這個。
+    # 只認 UUID 格式的 id;正規式裡有大括號,整串必須加引號。
+    location ~ "^/v3/srtconns/get/[0-9a-f-]{36}$" {
+        limit_except GET { deny all; }
+        proxy_pass http://127.0.0.1:9997;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 3s;
+    }
+
+    # ── VPS 上的 MediaMTX:/vps/ 後面接跟上面一樣的兩種網址(說明見檔案開頭)──────
+    location ~ "^/vps(?<vps_uri>/v3/paths/get/irl|/v3/srtconns/get/[0-9a-f-]{36})$" {
+        limit_except GET { deny all; }
+        proxy_pass https://$vps_hub$vps_uri;
+        resolver ${DNS_RESOLVER} valid=300s ipv6=off;
+        resolver_timeout 2s;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_ssl_server_name on;
+        proxy_ssl_verify on;
+        proxy_ssl_verify_depth 3;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+        proxy_ssl_certificate /etc/nginx/mtls/pi-hub-client.crt;
+        proxy_ssl_certificate_key /etc/nginx/mtls/pi-hub-client.key;
+        proxy_ssl_session_reuse on;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 3s;
+        proxy_intercept_errors on;
+        error_page 502 503 504 =404 /mtx-offline;
+    }
+
+    location = /mtx-offline { internal; return 404; }
+
+    # 其他一律 404:目錄列表、MediaMTX 的其他 API(list、config、kick)都到不了
+    location / { return 404; }
+}
+
+# ── 8096:NOALBS 用的 VPS 閘道 ───────────────────────────────────────────────
+# 網址、來源限制、逾時都跟 8097 的閘道一樣,只是轉到 VPS(說明見檔案開頭)。
+# 第 4 階段起多一個 /health:SRT 自動切換程式(/opt/stacks/srt-failover)每 10 秒讀一次。
+# hub 只有在 VPS 的 MediaMTX API 有回應時才回 200;hub 連不到或回其他狀態時,這裡回 404。
+# 注意:overlay 停掉超過 30 秒,切換程式會當成 VPS 掛了;要停 overlay 先執行 srtctl force-vps。
+server {
+    listen 8096;
+    server_name _;
+    access_log off;
+    server_tokens off;
+
+    allow ${LAN_CIDR};   # 區網(OBS 那台 PC)
+    allow 127.0.0.1;        # Pi 本機
+    allow 172.16.0.0/12;    # Pi 上用 bridge 網路的容器
+    deny  all;
+
+    add_header Cache-Control "no-store" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "no-referrer" always;
+
+    resolver ${DNS_RESOLVER} valid=300s ipv6=off;
+    resolver_timeout 2s;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_ssl_server_name on;
+    proxy_ssl_verify on;
+    proxy_ssl_verify_depth 3;
+    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+    proxy_ssl_certificate /etc/nginx/mtls/pi-hub-client.crt;
+    proxy_ssl_certificate_key /etc/nginx/mtls/pi-hub-client.key;
+    proxy_ssl_session_reuse on;
+    proxy_connect_timeout 2s;
+    proxy_read_timeout 3s;
+    proxy_intercept_errors on;
+    error_page 502 503 504 =404 /mtx-offline;
+
+    location = /v3/paths/get/irl {
+        limit_except GET { deny all; }
+        proxy_pass https://$vps_hub;
+    }
+    # 只認 UUID 格式的 id;正規式裡有大括號,整串必須加引號。
+    location ~ "^/v3/srtconns/get/[0-9a-f-]{36}$" {
+        limit_except GET { deny all; }
+        proxy_pass https://$vps_hub;
+    }
+    # 第 4 階段:SRT 自動切換程式判斷 VPS 是否正常(說明見這個 server 的開頭)。
+    location = /health {
+        limit_except GET { deny all; }
+        proxy_pass https://$vps_hub;
+    }
+
+    location = /mtx-offline { internal; return 404; }
+    location / { return 404; }
+}

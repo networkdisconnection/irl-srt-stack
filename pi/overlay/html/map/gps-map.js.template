@@ -1,0 +1,271 @@
+// GPS 地圖浮層:每 2 秒問一次 Pi 上的 GPS 接收端(/map),把自己的位置固定在
+// 畫面正中央,地圖在底下移動;本次推流走過的路畫成青色軌跡。
+// 圖資是 Pi 上自架的 PMTiles(tiles/ 底下),程式庫也都在同一台 Pi,不連任何第三方。
+import * as maplibregl from "./maplibre-gl.mjs";
+
+const CONFIG = {
+  endpoint:   "http://${PI_IP}:8098/map",
+  token:      "",          // GPS 接收端有設 READ_TOKEN 的話填同一組,沒設就留空
+  interval:   2000,        // 多久問一次(毫秒)
+  // OwnTracks 靜止時要 300 秒才送一筆心跳,所以「沒訊號」的門檻要大於 300,
+  // 不然每次停下來講話就會跳 NO SIGNAL。跟遙測浮層用同一個數字。
+  staleAfter: 330,         // 秒:超過就顯示 NO SIGNAL、地圖變暗,停在最後位置
+  // 0 = 不自動淡出。GPS 再久沒更新(沒開台、手機收不到訊號)都繼續顯示最後位置,
+  // 只標 NO SIGNAL 和多久沒更新。住家附近由 GPS 接收端的隱私區負責隱藏,不靠這裡。
+  hideAfter:  0,           // 秒:超過就整個淡出;0 = 永遠不淡出
+  offlineHideAfter: 0,     // 秒:接收端連不上超過這麼久就淡出;0 = 永遠不淡出
+  maskedMode: "hide",      // 進入隱私區時:"hide" 整個淡出 / "badge" 留著外框、顯示 MASKED
+  // 依速度自動縮放:[時速上限, 縮放等級]。15.6 級時這張 380 寬的地圖大約涵蓋 540 公尺。
+  zooms:      [[8, 15.6], [25, 14.9], [60, 14.1], [Infinity, 13.3]],
+  ease:       1800,        // 位置更新時,地圖滑過去要多久(毫秒)
+  labels:     true,        // 地圖上沿著路畫路名(網址加 ?labels=0 可以暫時關掉比較)
+  street:     true,        // 左下角顯示「目前所在的路」(網址加 ?street=0 可以暫時關掉)
+  speed:      true,        // 路名左邊顯示速度(網址加 ?speed=0 可以暫時關掉)
+  streetRadius: 22,        // 離畫面中心多少像素內的路才算「在這條路上」(15.6 級時約 30 公尺)
+  style:      "map/style.json",
+  regions:    "tiles/regions.json",
+};
+
+const $ = id => document.getElementById(id);
+const hud = $("hud"), me = $("me"), stateEl = $("state");
+const params = new URLSearchParams(location.search);
+const DEMO = params.has("demo");          // ?demo=1 → 用假資料繞圈,方便預覽(預設在台北車站附近)
+// ?demo=1&at=<緯度>,<經度> → 改在指定的位置繞圈,用來檢查各區域的圖資
+const DEMO_AT = (params.get("at") || "25.0478,121.5170").split(",").map(Number);
+for (const k of ["labels", "street", "speed"]) if (params.has(k)) CONFIG[k] = params.get(k) !== "0";
+
+// ── 地圖 ─────────────────────────────────────────────────────────────
+maplibregl.setWorkerUrl(new URL("./maplibre-gl-worker.mjs", import.meta.url).href);
+const protocol = new pmtiles.Protocol();                      // pmtiles.js 建立的全域物件
+maplibregl.addProtocol("pmtiles", protocol.tile);
+
+const getJSON = async url => {
+  const r = await fetch(url, { cache: "no-store" });
+  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+  return r.json();
+};
+const tilesUrl = reg => "pmtiles://" + new URL("tiles/" + reg.file, location.href).href;
+const inBox = (b, lon, lat) => lon >= b[0] && lat >= b[1] && lon <= b[2] && lat <= b[3];
+
+let regions = [];
+try { regions = (await getJSON(CONFIG.regions)).filter(r => r && r.file && Array.isArray(r.bbox)); }
+catch (e) { console.warn("regions.json 讀不到,只畫軌跡不畫底圖", e); }
+const style = await getJSON(CONFIG.style);
+if (regions.length) {
+  style.sources.protomaps.url = tilesUrl(regions[0]);
+} else {                                                      // 沒有圖資:只留背景色
+  delete style.sources.protomaps;
+  style.layers = style.layers.filter(l => l.source !== "protomaps");
+}
+let region = regions[0] || null;
+
+const map = new maplibregl.Map({
+  container: "map", style,
+  center: [121.5170, 25.0478], zoom: CONFIG.zooms[0][1],
+  interactive: false, attributionControl: false,              // 版權字樣自己畫在頁尾
+  fadeDuration: 0, renderWorldCopies: false,
+  canvasContextAttributes: { antialias: true },
+});
+await new Promise(res => map.once("load", res));
+
+map.addSource("track", { type: "geojson", data: { type: "MultiLineString", coordinates: [] } });
+map.addLayer({ id: "track_glow", type: "line", source: "track",
+  layout: { "line-cap": "round", "line-join": "round" },
+  paint: { "line-color": "#00f0ff", "line-width": 11, "line-blur": 7, "line-opacity": 0.38 } });
+map.addLayer({ id: "track_line", type: "line", source: "track",
+  layout: { "line-cap": "round", "line-join": "round" },
+  paint: { "line-color": "#7ff8ff", "line-width": 3, "line-opacity": 0.95 } });
+
+// ── 頁尾:航向與比例尺 ─────────────────────────────────────────────────
+const DIRS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+function setHeading(h) {
+  if (typeof h !== "number" || !isFinite(h)) {
+    me.classList.remove("dir");
+    $("hdg").textContent = "HDG ---";
+    return;
+  }
+  me.classList.add("dir");
+  me.querySelector(".arrow").style.transform = `rotate(${h}deg)`;
+  $("hdg").textContent = `HDG ${String(Math.round(h)).padStart(3, "0")}° ${DIRS[Math.round(h / 45) % 8]}`;
+}
+function updateScale() {
+  const lat = map.getCenter().lat, z = map.getZoom();
+  const mpp = 40075016.686 * Math.cos(lat * Math.PI / 180) / (512 * 2 ** z);   // 每像素幾公尺
+  const nice = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000];
+  const m = nice.filter(n => n / mpp <= 90).pop() || nice[0];
+  $("scalebar").style.width = `${Math.round(m / mpp)}px`;
+  $("scaletxt").textContent = m >= 1000 ? `${m / 1000} km` : `${m} m`;
+}
+map.on("moveend", updateScale);
+updateScale();
+
+// ── 路名 ─────────────────────────────────────────────────────────────
+// 地圖上的路名是樣式裡的 labels_* 圖層(字形由瀏覽器用電腦上的字型現畫,不用字型檔)。
+if (!CONFIG.labels)
+  for (const l of map.getStyle().layers) if (l.id.startsWith("labels_")) map.setLayoutProperty(l.id, "visibility", "none");
+
+// 左下角「目前所在的路」:地圖停下來之後,找離畫面中心(自己的位置)最近、有名字的路。
+// 選字規則跟樣式裡的路名一樣:漢字的路名用繁中(沒有就用原名);其他文字依序用繁中、英文、原名。
+const streetEl = $("street"), streetNameEl = $("streetname");
+const ROAD_KINDS = { highway: 0, major_road: 0, minor_road: 0, path: 14 };   // 數字是距離加權(像素):人行道排在車道後面
+const roadName = p => (p.script === "Han" ? (p["name:zh-Hant"] || p.name)
+                                          : (p["name:zh-Hant"] || p["name:en"] || p.name)) || "";
+const ROAD_LAYERS = map.getStyle().layers
+  .filter(l => l["source-layer"] === "roads" && l.type === "line" && !/casing|glow|rail|runway|taxiway|pier/.test(l.id))
+  .map(l => l.id);
+const segDist = (p, a, b) => {
+  const dx = b.x - a.x, dy = b.y - a.y, len = dx * dx + dy * dy;
+  const t = len ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len)) : 0;
+  return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
+};
+function lineDist(g, c) {
+  const lines = g.type === "LineString" ? [g.coordinates] : g.type === "MultiLineString" ? g.coordinates : [];
+  let d = Infinity;
+  for (const line of lines) {
+    let prev = null;
+    for (const ll of line) { const q = map.project(ll); if (prev) d = Math.min(d, segDist(c, prev, q)); prev = q; }
+  }
+  return d;
+}
+let streetShown = "", streetMiss = 0;
+function setStreet(name) {
+  if (name === streetShown) return;
+  streetShown = name;
+  if (name) streetNameEl.textContent = name;            // textContent:路名是圖資裡的字,不當成 HTML
+  streetEl.classList.toggle("hide", !name);
+}
+let lastKmh = 0;
+function updateStreet() {
+  if (!ROAD_LAYERS.length || hud.classList.contains("off")) return;
+  const c = map.project(map.getCenter()), r = CONFIG.streetRadius, slow = lastKmh < 25;
+  const dist = {};                                      // 路名 → 最近距離(像素,含加權)
+  for (const f of map.queryRenderedFeatures([[c.x - r, c.y - r], [c.x + r, c.y + r]], { layers: ROAD_LAYERS })) {
+    const p = f.properties, w = ROAD_KINDS[p.kind];
+    if (w === undefined) continue;
+    const name = roadName(p);
+    if (!name) continue;
+    // 地下道比地面的路後選;走路時高架橋也比底下的路後選(例如走在高架道路底下)
+    const d = lineDist(f.geometry, c) + w + (p.is_tunnel ? 8 : 0) + (p.is_bridge && slow ? 8 : 0);
+    if (!(d >= dist[name])) dist[name] = d;
+  }
+  let best = "", bd = Infinity;
+  for (const [name, d] of Object.entries(dist)) if (d < bd) { bd = d; best = name; }
+  if (streetShown && dist[streetShown] <= bd + 4) { best = streetShown; bd = dist[streetShown]; }   // 路口附近不要來回跳
+  if (best && bd <= r) { streetMiss = 0; setStreet(best); }
+  else if (++streetMiss >= 2) setStreet("");            // 連續兩次都沒找到才收起來,圖磚還在載入時不會閃
+}
+if (CONFIG.street) map.on("idle", updateStreet);
+
+// ── 速度 ─────────────────────────────────────────────────────────────
+// BRB、Starting 只放地圖,所以路名旁邊也放速度。數字跟遙測條一樣是接收端的 kmh
+// (兩點距離除以時間差的區間平均,沒有才用手機回報的瞬時值),小數一位。
+// 沒訊號、隱私區、接收端連不上時顯示 --,不留一個凍住的數字。
+const speedEl = $("speed"), speedValEl = $("speedval");
+speedEl.hidden = !CONFIG.speed;
+function setSpeed(kmh) {
+  const txt = typeof kmh === "number" && isFinite(kmh) && kmh >= 0 ? kmh.toFixed(1) : "--";
+  if (speedValEl.textContent !== txt) speedValEl.textContent = txt;
+}
+
+// ── 狀態 ─────────────────────────────────────────────────────────────
+let lastState = "", lastCls = "";
+function setState(text, cls, { visible = true, dim = false } = {}) {
+  hud.classList.toggle("off", !visible);
+  hud.classList.toggle("dim", dim);
+  if (text !== lastState) { lastState = text; stateEl.textContent = text; }
+  if (cls === lastCls) return;          // 只有狀態種類改變才閃一下;NO SIGNAL 後面的分鐘數變了不閃
+  lastCls = cls;
+  stateEl.className = "chip " + cls;
+  hud.classList.remove("glitch"); void hud.offsetWidth; hud.classList.add("glitch");
+  setTimeout(() => hud.classList.remove("glitch"), 450);
+}
+
+const zoomFor = kmh => CONFIG.zooms.find(z => (kmh || 0) < z[0])[1];
+// 多久沒更新:6m / 2h / 3d —— 標在 NO SIGNAL 後面,觀眾看得出那是「最後位置」
+const ago = s => !isFinite(s) ? "" : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
+let lastTrackKey = "", lastOk = Date.now(), everShown = false, curZoom = map.getZoom();
+
+function apply(d) {
+  if (d.hidden) {                      // 隱私區:座標根本沒送過來,只能隱藏
+    setStreet("");                     // 離開隱私區時不要先閃出進去前的路名
+    setSpeed(null);
+    setState("MASKED", "mask", { visible: CONFIG.maskedMode === "badge" && everShown, dim: true });
+    return;
+  }
+  if (!d.has_fix || typeof d.lat !== "number") {
+    setSpeed(null);
+    setState("NO FIX", "warn", { visible: false });
+    return;
+  }
+  const age = typeof d.age === "number" ? d.age : Infinity;
+  if (CONFIG.hideAfter && age > CONFIG.hideAfter) {
+    setState("NO SIGNAL", "bad", { visible: false });
+    return;
+  }
+  const stale = age > CONFIG.staleAfter;
+  everShown = true;
+  setState(stale ? `NO SIGNAL ${ago(age)}` : "LIVE", stale ? "bad" : "live", { dim: stale });
+
+  // 換區域(例如出國):換一份圖資;不在任何區域裡就顯示 NO MAP DATA
+  const reg = regions.find(r => inBox(r.bbox, d.lon, d.lat)) || null;
+  if (reg && reg !== region) { map.getSource("protomaps")?.setUrl(tilesUrl(reg)); region = reg; }
+  hud.classList.toggle("nodata", !reg);
+  if (!reg) setStreet("");
+
+  // 軌跡有變才重畫
+  const segs = Array.isArray(d.track) ? d.track : [];
+  const last = segs.length ? segs[segs.length - 1] : [];
+  const key = `${d.session}|${segs.length}|${last.length}|${last.length ? last[last.length - 1] : ""}`;
+  if (key !== lastTrackKey) {
+    map.getSource("track").setData({ type: "MultiLineString", coordinates: segs });
+    lastTrackKey = key;
+  }
+
+  setHeading(stale ? null : d.heading);
+  setSpeed(stale ? null : d.kmh);
+  lastKmh = typeof d.kmh === "number" ? d.kmh : 0;
+  const zoom = stale ? curZoom : zoomFor(d.kmh);
+  const c = map.getCenter();
+  if (Math.abs(c.lng - d.lon) > 1e-7 || Math.abs(c.lat - d.lat) > 1e-7 || zoom !== curZoom) {
+    curZoom = zoom;
+    map.easeTo({ center: [d.lon, d.lat], zoom, duration: CONFIG.ease, easing: t => t });
+  }
+}
+
+// ── 輪詢 ─────────────────────────────────────────────────────────────
+const URL_ = CONFIG.endpoint + (CONFIG.token ? "?t=" + encodeURIComponent(CONFIG.token) : "");
+
+function demo() {                       // 在 DEMO_AT 附近繞一個 300 公尺的圈,每 2 秒走一步
+  const t = Date.now() / 1000, a = (t / 240) * 2 * Math.PI;
+  const [la0, lo0] = DEMO_AT.length === 2 && DEMO_AT.every(isFinite) ? DEMO_AT : [25.0478, 121.5170];
+  const lat = la0 + 0.0027 * Math.sin(a), lon = lo0 + 0.003 * Math.cos(a);
+  demo.track = (demo.track || []).concat([[+lon.toFixed(5), +lat.toFixed(5)]]).slice(-200);
+  const hd = (90 - (a * 180 / Math.PI + 90)) % 360;
+  return { has_fix: true, hidden: false, session: 1, age: 3, lat, lon, kmh: 4.7,
+           heading: (hd + 360) % 360, track: [demo.track] };
+}
+
+async function tick() {
+  let d;
+  try {
+    if (DEMO) d = demo();
+    else {
+      const r = await fetch(URL_, { cache: "no-store" });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      d = await r.json();
+    }
+    lastOk = Date.now();
+  } catch (e) {
+    const down = (Date.now() - lastOk) / 1000;
+    setSpeed(null);
+    const keep = !CONFIG.offlineHideAfter || down < CONFIG.offlineHideAfter;
+    setState("OFFLINE", "bad", { visible: everShown && keep, dim: true });
+    return;
+  }
+  apply(d);
+}
+
+(async function loop() {
+  try { await tick(); } catch (e) { console.error(e); }   // 任何意外都不要讓迴圈停掉
+  setTimeout(loop, CONFIG.interval);
+})();

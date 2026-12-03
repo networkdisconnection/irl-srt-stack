@@ -1,0 +1,22 @@
+#!/usr/sbin/nft -f
+# IRL plan B: host input firewall for the VPS.
+# Input policy drop. Accepted: lo, established/related, rate-limited ICMP echo, 22/tcp, 443/tcp, 8890/udp,
+# DHCP replies. Docker's tables and table inet ssh_allowlist are separate and untouched;
+# ssh_allowlist still limits 22/tcp to the allowed countries and the tunnel (it runs first, at priority filter - 5).
+# Load: nft -f /etc/host-firewall/host-firewall.nft    Off switch: nft destroy table inet host_firewall
+destroy table inet host_firewall
+table inet host_firewall {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iif "lo" counter accept
+		ct state established,related counter accept
+		ct state invalid counter drop
+		icmp type echo-request limit rate 5/second burst 10 packets counter accept
+		icmpv6 type echo-request limit rate 5/second burst 10 packets counter accept
+		tcp dport 22 counter accept comment "SSH; table inet ssh_allowlist also applies"
+		tcp dport 443 counter accept comment "Caddy hub, mTLS"
+		udp dport 8890 counter accept comment "MediaMTX SRT"
+		udp sport 67 udp dport 68 counter accept comment "DHCP replies"
+		counter comment "reaches policy drop"
+	}
+}

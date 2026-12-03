@@ -1,0 +1,16 @@
+[Unit]
+Description=IRL 方案 B：Pi 連 VPS hub 的 mTLS 用戶端憑證，到期前 10 天自動更新
+Documentation=file:///usr/local/sbin/irl-cert-renew
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+# HUB=hub.example.com 之類的設定（範例：pi/cert-renew/irl-cert-renew.default.example）
+EnvironmentFile=-/etc/default/irl-cert-renew
+ExecStart=/usr/local/sbin/irl-cert-renew
+# 要讀 /home/admin/.config/irl-hub-ca（唯讀就夠）、寫 /opt/stacks/*/mtls 和 /var/backups/irl-certs、用 docker
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=read-only

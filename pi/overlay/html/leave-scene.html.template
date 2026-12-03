@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8" />
+<!-- 只連自己 Pi 上的接收端,其餘一律擋掉 -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline';
+               connect-src http://${PI_IP}:8098">
+<title>IRL Leave Scene</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{width:1920px;height:1080px;overflow:hidden;background:#080a0e}
+  body{
+    font-family:"Microsoft JhengHei UI","Noto Sans TC","PingFang TC",system-ui,sans-serif;
+    color:#f2f5f8;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;
+  }
+  /* 波紋畫在 canvas 上,跟轉場動畫是同一套語彙,只是慢很多 —— 轉場是 1.2 秒的
+     一次性動作,這裡是要陪觀眾等的,節奏要沉下來。 */
+  #rip{position:absolute;inset:0;width:1920px;height:1080px}
+  .stack{position:relative;display:flex;flex-direction:column;align-items:center;gap:34px}
+
+  h1{font-size:112px;font-weight:700;letter-spacing:.06em;line-height:1;
+     text-shadow:0 0 60px rgba(56,217,162,.25)}
+
+  .row{display:flex;align-items:center;gap:28px;
+       font-variant-numeric:tabular-nums;color:rgba(255,255,255,.72)}
+  .row .dot{width:7px;height:7px;border-radius:50%;background:rgba(255,255,255,.28)}
+  .k{font-size:26px;font-weight:500;letter-spacing:.06em;color:rgba(255,255,255,.5);
+     margin-right:12px}
+  .v{font-size:46px;font-weight:600}
+  .v small{font-size:24px;font-weight:600;opacity:.6;margin-left:3px}
+  #wx{display:none;align-items:center;gap:14px}
+  #wx .ico{font-size:40px;line-height:1}
+
+  /* 一條慢慢走的進度線,純粹讓畫面「活著」—— 觀眾一眼就知道不是當掉 */
+  #pulse{position:absolute;left:0;right:0;bottom:0;height:3px;
+         background:linear-gradient(90deg,transparent,#38d9a2,transparent);
+         opacity:.5;animation:sweep 7s linear infinite}
+  @keyframes sweep{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+</style>
+</head>
+<body>
+<canvas id="rip" width="1920" height="1080"></canvas>
+
+<div class="stack">
+  <h1>馬上回來</h1>
+  <div class="row">
+    <span><span class="k">離開</span><span class="v" id="away">00:00</span></span>
+    <span class="dot"></span>
+    <span id="wx"><span class="ico" id="wx-ico">🌙</span>
+      <span class="v" id="wx-t">--<small>°C</small></span>
+      <span class="k" id="wx-p" style="margin:0"></span></span>
+  </div>
+</div>
+
+<div id="pulse"></div>
+
+<script>
+"use strict";
+const CONFIG = {
+  endpoint: "http://${PI_IP}:8098/gps",
+  token:    "",          // 接收端有設 READ_TOKEN 的話填同一組
+  interval: 15000,       // 這個畫面不需要即時,15 秒抓一次就好
+};
+
+/* ── 波紋 ─────────────────────────────────────────────────────────────
+   跟 stinger 同一個中心、同一個綠,但週期拉到 5 秒、透明度壓低,
+   讓它是背景不是主角。四圈相位錯開,永遠有一圈在路上。            */
+const c = document.getElementById("rip"), g = c.getContext("2d");
+const CX = 960, CY = 540, RMAX = Math.hypot(CX, CY) * 1.05;
+const RINGS = 4, PERIOD = 5000;
+const easeOut = t => 1 - Math.pow(1 - t, 2.2);
+
+function draw(now){
+  g.clearRect(0, 0, 1920, 1080);
+  for(let i = 0; i < RINGS; i++){
+    const p = ((now / PERIOD) + i / RINGS) % 1;
+    const r = RMAX * easeOut(p);
+    if(r < 8) continue;
+    g.strokeStyle = "#38d9a2";
+    g.globalAlpha = (1 - p) * 0.16;
+    g.lineWidth   = 2 + 4 * (1 - p);
+    g.beginPath(); g.arc(CX, CY, r, 0, Math.PI * 2); g.stroke();
+  }
+  // 中心的訊號源,跟著呼吸
+  const b = 0.5 + 0.5 * Math.sin(now / 1400);
+  const rg = g.createRadialGradient(CX, CY, 0, CX, CY, 420);
+  rg.addColorStop(0, `rgba(56,217,162,${0.10 + 0.05 * b})`);
+  rg.addColorStop(1, "rgba(56,217,162,0)");
+  g.globalAlpha = 1;
+  g.fillStyle = rg;
+  g.fillRect(CX - 420, CY - 420, 840, 840);
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+/* ── 離開多久 ─────────────────────────────────────────────────────────
+   從「這一頁載入」開始算。OBS 的瀏覽器來源預設載入一次就一直跑著,所以
+   來源屬性要勾「當來源不顯示時關閉來源」+「當場景變為使用中時重新整理」,
+   每次切進這個場景才會從 00:00 重新起算。                          */
+const t0 = Date.now();
+setInterval(() => {
+  const s = Math.floor((Date.now() - t0) / 1000);
+  const p = n => String(n).padStart(2, "0");
+  document.getElementById("away").textContent =
+    s < 3600 ? `${p(Math.floor(s/60))}:${p(s%60)}`
+             : `${Math.floor(s/3600)}:${p(Math.floor(s%3600/60))}:${p(s%60)}`;
+}, 1000);
+
+/* ── 順便帶上天氣和地名,讓觀眾知道你人還在外面 ────────────────── */
+const WMO = {0:"☀️",1:"🌤️",2:"⛅",3:"☁️",45:"🌫️",48:"🌫️",51:"🌦️",53:"🌦️",55:"🌦️",
+  56:"🌧️",57:"🌧️",61:"🌧️",63:"🌧️",65:"🌧️",66:"🌨️",67:"🌨️",71:"🌨️",73:"🌨️",
+  75:"❄️",77:"❄️",80:"🌦️",81:"🌧️",82:"⛈️",85:"🌨️",86:"❄️",95:"⛈️",96:"⛈️",99:"⛈️"};
+const NIGHT = {0:"🌙",1:"🌙",2:"☁️"};
+const URL_ = CONFIG.endpoint + (CONFIG.token ? "?t=" + encodeURIComponent(CONFIG.token) : "");
+
+async function wx(){
+  try{
+    const r = await fetch(URL_, {cache:"no-store"});
+    if(!r.ok) throw 0;
+    const d = await r.json();
+    if(!d.weather || typeof d.weather.temp !== "number") throw 0;
+    let ico = WMO[d.weather.code] || "🌡️";
+    if(d.is_day === false && NIGHT[d.weather.code]) ico = NIGHT[d.weather.code];
+    document.getElementById("wx-ico").textContent = ico;
+    const t = document.getElementById("wx-t");
+    t.textContent = String(Math.round(d.weather.temp));
+    const u = document.createElement("small"); u.textContent = "°C"; t.appendChild(u);
+    document.getElementById("wx-p").textContent = d.place || "";
+    document.getElementById("wx").style.display = "flex";
+  }catch(e){
+    // 接收端連不上就不顯示這一段,不要在畫面上留一排 -- 的殘骸
+    document.getElementById("wx").style.display = "none";
+  }
+}
+wx();
+setInterval(wx, CONFIG.interval);
+</script>
+</body>
+</html>

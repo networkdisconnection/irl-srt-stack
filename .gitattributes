@@ -1,0 +1,4 @@
+# Normalise text files to LF.
+* text=auto eol=lf
+# Keep the Windows PowerShell script byte for byte (UTF-8 with BOM, CRLF line endings).
+*.ps1 -text

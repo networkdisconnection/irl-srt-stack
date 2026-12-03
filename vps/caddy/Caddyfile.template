@@ -1,0 +1,100 @@
+# IRL 方案 B：VPS 上的 Caddy
+#   hub.${DOMAIN}  只有私有 CA 簽發的用戶端憑證能連（mTLS），再依憑證的 CN 決定能用哪些路徑：
+#     CN=pi-hub-client（Pi 的 nginx）       只能讀 MediaMTX 的碼率路徑（和 Pi :8097 的閘道相同）
+#       第 4 階段起也能讀 /health：VPS 的 MediaMTX API 有回應才回 200（Pi 的 SRT 自動切換程式用）
+#     CN=pi-gps（Pi 的 GPS 接收端，第 2 階段）只能讀 GPS 暫存服務的 /export 和 /health
+#   gps.${DOMAIN}  OwnTracks 用 Basic auth（bcrypt）POST /pub，轉給 GPS 暫存服務（第 2 階段）
+#   其他請求一律 404。憑證都用 TLS-ALPN 申請，不開 80。
+{
+	admin off
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+	}
+}
+
+hub.${DOMAIN} {
+	tls {
+		issuer acme {
+			disable_http_challenge
+		}
+		client_auth {
+			mode require_and_verify
+			trust_pool file /etc/caddy/mtls/ca.crt
+		}
+	}
+
+	@mtx {
+		method GET
+		path_regexp ^/v3/(paths/get/irl|srtconns/get/[0-9a-f-]{36})$
+		expression {http.request.tls.client.subject} == "CN=pi-hub-client"
+	}
+	@gps {
+		method GET
+		path_regexp ^/(export|health)$
+		expression {http.request.tls.client.subject} == "CN=pi-gps"
+	}
+	# 第 4 階段：Pi 的 SRT 自動切換程式（/opt/stacks/srt-failover）經 Pi nginx 的 :8096 每 10 秒讀一次。
+	# 同一個 /health，用 pi-gps 憑證是問 GPS 暫存服務，用 pi-hub-client 憑證是問這裡的 MediaMTX。
+	@mtxhealth {
+		method GET
+		path /health
+		expression {http.request.tls.client.subject} == "CN=pi-hub-client"
+	}
+
+	handle @mtx {
+		reverse_proxy 127.0.0.1:9997 {
+			header_up Authorization "Basic {file./run/secrets/mtx-api-basic}"
+		}
+	}
+	handle @gps {
+		reverse_proxy 127.0.0.1:9180
+	}
+	# 只回 200 "ok" 或錯誤碼，不轉出 MediaMTX 的內容。MediaMTX 沒開時 reverse_proxy 拿到 502，
+	# 由下面的 handle_errors 改成 404；API 有回應但不是 2xx（例如帳密不對）則回 503。
+	handle @mtxhealth {
+		rewrite * /v3/paths/get/irl
+		reverse_proxy 127.0.0.1:9997 {
+			header_up Authorization "Basic {file./run/secrets/mtx-api-basic}"
+			@up status 2xx
+			handle_response @up {
+				respond "ok" 200
+			}
+			handle_response {
+				respond 503
+			}
+		}
+	}
+	handle {
+		respond 404
+	}
+
+	# 上游沒開時 reverse_proxy 會回 502，改成 404：和 Pi 的閘道一樣，NOALBS 對 404 會安靜地當成離線。
+	handle_errors 502 503 504 {
+		respond 404
+	}
+}
+
+gps.${DOMAIN} {
+	tls {
+		issuer acme {
+			disable_http_challenge
+		}
+	}
+
+	request_body {
+		max_size 64KiB
+	}
+
+	@pub {
+		method POST
+		path_regexp ^/pub$
+	}
+	handle @pub {
+		import /etc/caddy/gps-pub-auth.caddy
+		reverse_proxy 127.0.0.1:9180
+	}
+	handle {
+		respond 404
+	}
+}

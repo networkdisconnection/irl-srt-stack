@@ -1,0 +1,18 @@
+[Unit]
+Description=SSH source allowlist (nftables table inet ssh_allowlist)
+Documentation=file:/etc/ssh-allowlist/ssh-allowlist.nft
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target shutdown.target ssh.socket
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+StandardInput=null
+ExecStart=/usr/sbin/nft -f /etc/ssh-allowlist/ssh-allowlist.nft
+ExecReload=/usr/sbin/nft -f /etc/ssh-allowlist/ssh-allowlist.nft
+ExecStop=/usr/sbin/nft destroy table inet ssh_allowlist
+
+[Install]
+WantedBy=sysinit.target

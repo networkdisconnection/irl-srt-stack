@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""irl-kuma-push-set — 把 Uptime Kuma Push 監控的 push token 存給 irl-cf-token-watch 用
+
+請在你自己的終端機執行:sudo irl-kuma-push-set
+貼上 Kuma 那個 Push 監控的網址(整串,或只有 /api/push/ 後面那段)。輸入時畫面不會顯示。
+存之前會先推一次 status=up 給 Kuma,Kuma 認得才存;存在 PUSH_FILE(目錄 700、檔案 600,都是 root)。
+token 不會印出來。
+"""
+import getpass, json, os, re, sys, urllib.parse, urllib.request
+
+PUSH_FILE = os.environ.get("PUSH_FILE", "/etc/irl-alerts/kuma-push-cf-token")
+KUMA = os.environ.get("KUMA", "http://127.0.0.1:3001").rstrip("/")
+
+
+def main():
+    if os.geteuid() != 0 and not os.environ.get("TEST_MODE"):
+        print("請用 sudo 執行:sudo irl-kuma-push-set")
+        return 2
+    raw = getpass.getpass("貼上 Push 監控的網址(或 push token),按 Enter(畫面不會顯示):").strip()
+    m = re.search(r"/api/push/([A-Za-z0-9]+)", raw)
+    code = m.group(1) if m else raw
+    if not re.fullmatch(r"[A-Za-z0-9]{6,64}", code):
+        print("看起來不是 push token(長度 %d)。沒有存任何東西。" % len(code))
+        return 1
+    q = urllib.parse.urlencode({"status": "up", "msg": "設定測試(irl-kuma-push-set)", "ping": ""})
+    try:
+        with urllib.request.urlopen("%s/api/push/%s?%s" % (KUMA, code, q), timeout=10) as r:
+            body = json.load(r)
+    except Exception as e:
+        print("連不到 Uptime Kuma(%s)。沒有存任何東西。" % type(e).__name__)
+        return 1
+    if not body.get("ok"):
+        print("Kuma 不認得這個 push token(%s)。請確認監控已儲存、而且是啟用的。沒有存任何東西。" % str(body.get("msg") or "?")[:80])
+        return 1
+    d = os.path.dirname(PUSH_FILE)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    os.chmod(d, 0o700)
+    if os.path.exists(PUSH_FILE):
+        with open(PUSH_FILE, "r+") as fh:           # 原地寫:擁有者和權限不變
+            fh.write(code + "\n")
+            fh.truncate()
+    else:
+        fd = os.open(PUSH_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(code + "\n")
+    os.chmod(PUSH_FILE, 0o600)
+    ok = open(PUSH_FILE).read().strip() == code
+    print("Kuma 收到測試推送(up)。push token 已存進 %s(%d 字元,600),讀回比對:%s。"
+          % (PUSH_FILE, len(code), "一致" if ok else "不一致!"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

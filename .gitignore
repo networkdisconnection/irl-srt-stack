@@ -1,0 +1,30 @@
+# Secrets and filled-in settings never go into git (see SECURITY.md).
+.env
+*.key
+*.pem
+*.crt
+*.csr
+*.p12
+*.srl
+secrets/
+state/
+mtls/
+data/
+cf-token
+zone-id
+# Runtime state, databases, logs
+*.db
+*.sqlite
+*.sqlite3
+*.log
+# Large third-party data: build your own (docs/tiles.md)
+*.pmtiles
+# Generated firewall country list (vps/firewall/make-country-set.py)
+country-v4.nft
+# Rendered copies and backups made by tools/render.py
+*.render-tmp
+*.bak-*
+# Local tooling leftovers
+.claude-backup-*/
+__pycache__/
+*.pyc

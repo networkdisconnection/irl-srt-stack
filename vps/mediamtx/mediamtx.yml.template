@@ -1,0 +1,57 @@
+# IRL 方案 B 第 1 階段：VPS 上的 MediaMTX 設定。
+# mediamtx.yml 由 setup.sh 從 mediamtx.yml.template 產生，不要手改 mediamtx.yml。
+# 只開 SRT :8890；API 只綁 127.0.0.1:9997，給同一台的 Caddy（hub.<DOMAIN>）用。
+# 帳號和密碼只存 SHA-256 雜湊；SRT passphrase 必須是明文，所以 mediamtx.yml 是 600、擁有者 65534（容器的使用者）。
+
+logLevel: info
+logDestinations: [stdout]
+readTimeout: 10s
+writeTimeout: 10s
+
+authMethod: internal
+authInternalUsers:
+  # moblin：只能推 irl
+  - user: sha256:__MOBLIN_USER_HASH__
+    pass: sha256:__MOBLIN_PASS_HASH__
+    ips: []
+    permissions:
+      - action: publish
+        path: irl
+  # obs：只能讀 irl
+  - user: sha256:__OBS_USER_HASH__
+    pass: sha256:__OBS_PASS_HASH__
+    ips: []
+    permissions:
+      - action: read
+        path: irl
+  # api：只給本機的 Caddy 用
+  - user: sha256:__API_USER_HASH__
+    pass: sha256:__API_PASS_HASH__
+    ips: ["127.0.0.1"]
+    permissions:
+      - action: api
+
+api: true
+apiAddress: 127.0.0.1:9997
+apiAllowOrigins: []
+metrics: false
+pprof: false
+playback: false
+rtsp: false
+rtmp: false
+rtmpEncryption: "no"
+hls: false
+webrtc: false
+moq: false
+srt: true
+srtAddress: :8890
+
+pathDefaults:
+  record: false
+  overridePublisher: true
+
+paths:
+  irl:
+    source: publisher
+    srtPublishPassphrase: __PUBLISH_PASSPHRASE__
+    srtReadPassphrase: __READ_PASSPHRASE__

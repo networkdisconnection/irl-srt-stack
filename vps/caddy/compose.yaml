@@ -1,0 +1,38 @@
+# IRL 方案 B：VPS 上的 Caddy。hub.<DOMAIN>（mTLS，第 1 階段起）和 gps.<DOMAIN>（OwnTracks，第 2 階段起）。
+services:
+  caddy:
+    # 釘版本，再加上 digest。升級時兩個都要改，不要用 latest。
+    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+    container_name: caddy
+    restart: unless-stopped
+
+    # host 網路：只聽 443/tcp（HTTP/3 關掉、不開 80，憑證用 TLS-ALPN 申請），
+    # 反代到只綁 127.0.0.1 的 MediaMTX API 和 GPS 暫存服務（127.0.0.1:9180）。
+    network_mode: host
+
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro      # 由 tools/render.py 從 Caddyfile.template 產生
+      - ./mtls/ca.crt:/etc/caddy/mtls/ca.crt:ro
+      # api 使用者的 Basic auth（600，root），由 /opt/stacks/mediamtx/setup.sh 產生
+      - /opt/stacks/mediamtx/secrets/mtx-api-basic:/run/secrets/mtx-api-basic:ro
+      # OwnTracks 的 Basic auth（只有 bcrypt 雜湊，600），由 Pi 的 /opt/stacks/gps/setup-vps.sh 產生
+      - ./gps-pub-auth.caddy:/etc/caddy/gps-pub-auth.caddy:ro
+      - ./data:/data        # 憑證和 ACME 帳號
+      - ./config:/config
+
+    # 容器強化：唯讀檔案系統、不能提權、只留綁 443 需要的 capability。
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

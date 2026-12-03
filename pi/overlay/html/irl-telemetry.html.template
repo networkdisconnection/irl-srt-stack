@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8" />
+<!-- 就算接收端回了奇怪的東西,也載不進外部資源、也送不出去 -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline';
+               connect-src http://${PI_IP}:8098">
+<title>IRL Telemetry Overlay</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{background:transparent;overflow:hidden}
+  body{
+    /* 等寬字的中文會掉 fallback,跟數字的字重對不齊,而且字腔窄、縮小後更早糊。
+       改用 JhengHei UI,數字仍保留 tabular-nums 所以跳動時不會左右晃。 */
+    font-family:"Microsoft JhengHei UI","Noto Sans TC","PingFang TC",system-ui,sans-serif;
+    display:flex;align-items:flex-start;justify-content:flex-start;padding:13px;
+  }
+  #bar{
+    display:inline-flex;align-items:stretch;
+    background:rgba(8,10,14,.74);border:1px solid rgba(255,255,255,.12);
+    border-radius:16px;box-shadow:0 6px 28px rgba(0,0,0,.5);
+    backdrop-filter:blur(6px);overflow:hidden;white-space:nowrap;
+    transition:opacity .4s;
+  }
+  /* 字級是照手機觀看倒推的:橫向全螢幕約縮小 2.3 倍,直向動態牆約 4.8 倍。
+     50px 在橫向剩 22px、直向剩 10px;20px 的標籤橫向剩 8.7px,還讀得出來。
+     原本 34/13/14 三層在手機上只有最大的那層活得下來。 */
+  .seg{display:flex;align-items:center;gap:16px;padding:16px 26px;
+       border-left:1px solid rgba(255,255,255,.12);transition:opacity .3s}
+  .seg:first-child{border-left:none}
+  .ico{font-size:50px;line-height:1;flex:none}
+  .col{display:flex;flex-direction:column;gap:2px;line-height:1.1}
+  .k{font-size:20px;font-weight:500;letter-spacing:.04em;color:rgba(255,255,255,.62)}
+  .v{font-size:50px;font-weight:700;color:#f2f5f8;font-variant-numeric:tabular-nums;
+     letter-spacing:-.01em;transition:color .3s}
+  .v small{font-size:25px;font-weight:600;opacity:.6;margin-left:3px}
+  .moving .v{color:#38d9a2}
+  .stale{opacity:.35}
+  #bar.down{opacity:.5}
+
+/* legible-v1:亮背景下也讀得清楚 */
+#bar{background:rgba(6,8,12,.9);border-color:rgba(255,255,255,.22);box-shadow:0 4px 18px rgba(0,0,0,.55)}
+.seg{border-left-color:rgba(255,255,255,.2)}
+.k{color:rgba(255,255,255,.92);font-weight:700;font-size:22px;text-shadow:0 1px 2px rgba(0,0,0,.85)}
+.v{color:#fff;text-shadow:0 2px 3px rgba(0,0,0,.8)}
+.v small{opacity:.85}
+.sub{color:rgba(255,255,255,.82);font-weight:600;text-shadow:0 1px 2px rgba(0,0,0,.85)}
+</style>
+</head>
+<body>
+<div id="bar">
+  <div class="seg" id="s-wx"><span class="ico" id="wx-ico">⋯</span>
+    <div class="col"><span class="k" id="wx-k">天氣</span>
+      <span class="v" id="wx-t">--<small>°C</small></span></div></div>
+
+  <div class="seg" id="s-spd">
+    <div class="col"><span class="k" id="spd-k">速度</span>
+      <span class="v" id="spd">--<small>km/h</small></span></div></div>
+
+  <div class="seg" id="s-dist">
+    <div class="col"><span class="k" id="dist-k">本次距離</span>
+      <span class="v" id="dist">0.00<small>km</small></span></div></div>
+
+  <div class="seg" id="s-batt">
+    <div class="col"><span class="k">電量</span>
+      <span class="v" id="batt">--<small>%</small></span></div></div>
+</div>
+
+<script>
+"use strict";
+// 全部資料來自你自己 Pi 上的接收端,沒有任何金鑰、也沒有第三方。
+const CONFIG = {
+  endpoint:    "http://${PI_IP}:8098/gps",
+  token:       "",       // 接收端有設 READ_TOKEN 的話填同一組,沒設就留空
+  interval:    3000,     // 輪詢間隔
+  // OwnTracks 的 Move 模式是「每移動 100 公尺、或每 300 秒」送一次,看誰先到。
+  // 站著不動時就是 300 秒送一次心跳,所以這個門檻必須大於 300,
+  // 否則每次停下來講話,速度那格就會淡掉。
+  staleAfter:  330,      // GPS 超過幾秒沒更新就淡掉
+};
+
+const $ = id => document.getElementById(id);
+const WMO = {
+  0:["☀️","晴"],1:["🌤️","大致晴"],2:["⛅","多雲"],3:["☁️","陰"],
+  45:["🌫️","有霧"],48:["🌫️","霧淞"],
+  51:["🌦️","毛毛雨"],53:["🌦️","毛毛雨"],55:["🌦️","強毛毛雨"],
+  56:["🌧️","凍雨"],57:["🌧️","凍雨"],
+  61:["🌧️","小雨"],63:["🌧️","中雨"],65:["🌧️","大雨"],
+  66:["🌨️","凍雨"],67:["🌨️","強凍雨"],
+  71:["🌨️","小雪"],73:["🌨️","中雪"],75:["❄️","大雪"],77:["❄️","雪珠"],
+  80:["🌦️","陣雨"],81:["🌧️","強陣雨"],82:["⛈️","豪雨"],
+  85:["🌨️","陣雪"],86:["❄️","強陣雪"],
+  95:["⛈️","雷雨"],96:["⛈️","雷雨夾冰雹"],99:["⛈️","強雷雨冰雹"]
+};
+// 夜間把太陽換成月亮;其他天氣圖示日夜通用
+const NIGHT = {0:"🌙",1:"🌙",2:"☁️"};
+
+// 移動狀態的分級。用的是「區間平均速度」(接收端拿兩點距離除以時間差算的),
+// 不是手機回報的瞬時值 —— 後者兩筆定位之間是凍住的,停紅燈那一筆會讓分級
+// 卡在「靜止」很久。門檻由低到高,第一個超過的就是答案。
+const MOTION = [
+  [0.8,  "靜止"], [5.5,  "步行"], [8,    "快走"],
+  [15,   "跑步"], [35,   "自行車"], [Infinity, "車輛"],
+];
+const motion = kmh => MOTION.find(m => kmh < m[0])[1];
+
+const URL_ = CONFIG.endpoint + (CONFIG.token ? "?t=" + encodeURIComponent(CONFIG.token) : "");
+const fin  = v => (typeof v === "number" && isFinite(v));
+
+// 「71046s 前」看不懂,超過一分鐘就換單位
+function ago(s){
+  if(s < 60)    return `${Math.round(s)} 秒前`;
+  if(s < 3600)  return `${Math.round(s/60)} 分前`;
+  if(s < 86400) return `${(s/3600).toFixed(1)} 小時前`;
+  return `${Math.round(s/86400)} 天前`;
+}
+
+function val(el, text, unit){
+  el.textContent = text;
+  if(unit){ const s = document.createElement("small"); s.textContent = unit; el.appendChild(s); }
+}
+
+async function tick(){
+  let d;
+  try{
+    const r = await fetch(URL_, {cache:"no-store"});
+    if(!r.ok) throw 0;
+    d = await r.json();
+  }catch(e){
+    $("bar").classList.add("down");
+    $("spd-k").textContent = "接收端離線";
+    return;
+  }
+  $("bar").classList.remove("down");
+
+  // ── 天氣 ──
+  // 標籤那行只放地名。日夜不寫字 —— 圖示已經換成月亮,而且觀眾看畫面就知道。
+  if(d.weather && fin(d.weather.temp)){
+    const code = d.weather.code;
+    let [ico] = WMO[code] || ["🌡️"];
+    // 舊版接收端沒有 is_day,那就別亂猜日夜
+    const night = (typeof d.is_day === "boolean") && d.is_day === false;
+    if(night && NIGHT[code]) ico = NIGHT[code];
+    $("wx-ico").textContent = ico;
+    // 只放地名。濕度、體感放回來的話這一格會多約 77px,整條會從 813 漲到 890,
+    // 頂部就被佔掉七成寬 —— 要的話把下面那行的註解拿掉。
+    // $("wx-k").textContent = `${d.place}　濕度 ${Math.round(d.weather.hum)}%`;
+    $("wx-k").textContent = d.place || "天氣";
+    val($("wx-t"), String(Math.round(d.weather.temp)), "°C");
+    $("s-wx").classList.remove("stale");
+  }else{
+    $("s-wx").classList.add("stale");
+  }
+
+  // ── 速度 ──
+  // 接收端不會回 lat/lon(精確座標留在 Pi 上),所以有沒有定位是看 has_fix,
+  // 不能拿 d.lat 判斷 —— 之前就是那行讓速度永遠卡在「等待 GPS」。
+  // 海拔、定位精度這些診斷數字已經不放畫面上了:在手機上完全讀不到,
+  // 要看直接開 http://${PI_IP}:8098/gps。
+  const fixed = (typeof d.has_fix === "boolean") ? d.has_fix : (d.age != null);
+  const fresh = fixed && d.age != null && d.age <= CONFIG.staleAfter;
+  $("s-spd").classList.toggle("stale", !fresh);
+  if(!fixed){
+    val($("spd"), "--", "km/h");
+    $("s-spd").classList.remove("moving");
+    $("spd-k").textContent = "等待 GPS";
+  }else{
+    // 優先用接收端算的區間平均速度;舊版接收端沒有這個欄位就退回手機瞬時值
+    const kmh = fin(d.avg_kmh) ? d.avg_kmh : (fin(d.speed_kmh) ? d.speed_kmh : 0);
+    val($("spd"), kmh.toFixed(1), "km/h");
+    $("s-spd").classList.toggle("moving", fresh && kmh > 0.8);
+    // 標籤那行:新鮮時寫移動狀態,過期時改寫多久沒更新。不另外開一層。
+    $("spd-k").textContent = fresh ? motion(kmh) : (d.age != null ? ago(d.age) : "速度");
+  }
+
+  // ── 距離(由 Pi 累計,重整不歸零) ──
+  // 顯示「本次推流」而不是「今日」:20:00 開台的話,今日總量裡會包含中午
+  // 走去吃飯那兩公里,而 21:00 進來的觀眾會以為那是這場走的。
+  // 今日總量仍然在 /gps 的 distance_km 裡,只是不上畫面。
+  if(fin(d.session_km)){
+    $("dist-k").textContent = "本次距離";
+    val($("dist"), d.session_km.toFixed(2), "km");
+  }else{
+    // 舊版接收端沒有 session_km,退回今日總量並據實標示
+    $("dist-k").textContent = "今日距離";
+    val($("dist"), (fin(d.distance_km) ? d.distance_km : 0).toFixed(2), "km");
+  }
+
+  // ── 手機電量 ──
+  $("s-batt").classList.toggle("stale", !fin(d.batt));
+  val($("batt"), fin(d.batt) ? String(Math.round(d.batt)) : "--", "%");
+}
+
+(async function loop(){
+  try{ await tick(); }catch(e){ /* 任何意外都不要讓迴圈停掉 */ }
+  setTimeout(loop, CONFIG.interval);
+})();
+</script>
+</body>
+</html>

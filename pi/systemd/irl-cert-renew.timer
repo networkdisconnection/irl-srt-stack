@@ -1,0 +1,11 @@
+[Unit]
+Description=每天檢查一次 Pi 的 mTLS 用戶端憑證（到期前 10 天自動更新）
+
+[Timer]
+OnCalendar=*-*-* 04:30:00
+RandomizedDelaySec=30min
+# Pi 剛好關機錯過的話，開機後補跑
+Persistent=true
+
+[Install]
+WantedBy=timers.target

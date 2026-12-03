@@ -1,0 +1,35 @@
+# IRL 方案 B 第 2 階段：VPS 上的 GPS 暫存服務。定位只放記憶體、最多 60 分鐘，不寫磁碟。
+services:
+  gps-relay:
+    # 釘版本 + digest（和 Pi 的 GPS 接收端同一個基底映像）；只用標準函式庫，不另外裝套件
+    image: python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
+    container_name: gps-relay
+    restart: unless-stopped
+    # tini 當 PID 1:docker stop 送的 SIGTERM 會轉給 Python,不必等 10 秒被強制結束
+    init: true
+
+    # host 網路：只綁 127.0.0.1:9180，外面連不到；同一台的 Caddy（也是 host 網路）反代過來
+    network_mode: host
+
+    command: ["python", "-u", "/app/relay.py"]
+    environment:
+      BIND: "127.0.0.1"
+      PORT: "9180"
+      RETAIN_S: "3600"
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./relay.py:/app/relay.py:ro
+
+    # 容器強化：非 root、唯讀檔案系統、不能提權、拿掉所有 capability
+    user: "65534:65534"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

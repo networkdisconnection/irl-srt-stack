@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8" />
+<!-- 只准載入同一台 Pi 上的檔案;資料只准讀 GPS 接收端。沒有任何第三方。
+     style-src 裡的雜湊是 OBS 瀏覽器來源預設注入的那段 CSS
+     「body { background-color: rgba(0, 0, 0, 0); margin: 0px auto; overflow: hidden; }」,
+     只放行這一段,其他 inline 樣式照擋。改了 OBS 來源的「自訂 CSS」就要換雜湊。 -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; worker-src 'self';
+               style-src 'self' 'sha256-Yd1GhiWi47kUsi/SDfKQTY7E39TboDOQOjTJBsT0GQg=';
+               img-src 'self' data:; connect-src 'self' http://${PI_IP}:8098">
+<title>GPS Map Overlay</title>
+<link rel="stylesheet" href="map/maplibre-gl.css">
+<link rel="stylesheet" href="map/gps-map.css">
+</head>
+<body>
+<!-- OBS 瀏覽器來源:寬 380、高 300。放在聊天室下方的右下角,不壓到任何浮層和直式畫面。 -->
+<div id="hud" class="off">
+  <div class="frame">
+    <header>
+      <span class="tag">NAV<i>//</i>GPS</span>
+      <span id="state" class="chip">BOOT</span>
+    </header>
+    <div id="mapbox">
+      <div id="map"></div>
+      <div class="grid"></div>
+      <div id="me"><div class="ring"></div><div class="arrow"></div><div class="dot"></div></div>
+      <div class="scan"></div>
+      <!-- 左下角那一列:速度牌子固定在最左邊,路名接在右邊(路名收起來時速度不會跳位置) -->
+      <div id="lower">
+        <div id="speed"><b id="speedval">--</b><small>km/h</small></div>
+        <div id="street" class="hide"><span id="streetname"></span></div>
+      </div>
+      <div id="nodata">NO MAP DATA</div>
+    </div>
+    <footer>
+      <span id="hdg">HDG ---</span>
+      <span id="scale"><i id="scalebar"></i><b id="scaletxt">--</b></span>
+      <span class="osm">© OpenStreetMap</span>
+    </footer>
+  </div>
+</div>
+<!-- pmtiles 是一般腳本(會建立全域的 pmtiles),要在模組之前載入 -->
+<script src="map/pmtiles.js"></script>
+<script type="module" src="map/gps-map.js"></script>
+</body>
+</html>
