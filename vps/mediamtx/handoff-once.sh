@@ -17,7 +17,8 @@ PI_IP=$(conf PI_IP)
 [ -n "$DOMAIN" ] && [ -n "$VPS_PUBLIC_IP" ] && [ -n "$PI_IP" ] || fail ".env 裡缺 DOMAIN、VPS_PUBLIC_IP 或 PI_IP"
 [ -f "$F" ] || fail "交接檔已經不在了：可能已經印過，或還沒執行 setup.sh。要重新產生：sudo sh setup.sh --new"
 
-MOBLIN_PASS= OBS_PASS= PUBLISH_PASSPHRASE= READ_PASSPHRASE=
+MOBLIN_PASS='' OBS_PASS='' PUBLISH_PASSPHRASE='' READ_PASSPHRASE=''
+# shellcheck source=/dev/null
 . "./$F"
 [ -n "$MOBLIN_PASS" ] && [ -n "$OBS_PASS" ] && [ -n "$PUBLISH_PASSPHRASE" ] && [ -n "$READ_PASSPHRASE" ] || fail "交接檔內容不完整"
 

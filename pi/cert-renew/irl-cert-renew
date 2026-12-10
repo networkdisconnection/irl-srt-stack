@@ -63,10 +63,10 @@ reload_consumer() {
 }
 
 consumer_ok() {   # $1 服務 $2 路徑前綴 $3 重新載入的時間（UTC）
-  local i a b
+  local a b
   case "$1" in
     overlay)   # 經 nginx :8096 轉到 hub 的結果，要跟直接用新憑證連 hub 的結果一樣（正常是 200）
-      for i in 1 2 3 4 5; do
+      for _ in 1 2 3 4 5; do
         sleep 2
         a=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 $VPS_GATEWAY/health 2>/dev/null || true)
         b=$(hub_code "$2.crt" "$2.key")
@@ -74,7 +74,7 @@ consumer_ok() {   # $1 服務 $2 路徑前綴 $3 重新載入的時間（UTC）
       done
       return 1 ;;
     gps)       # gps 重啟後要記到「已連上 VPS 的暫存服務」
-      for i in $(seq 1 20); do
+      for _ in $(seq 1 20); do
         sleep 2
         docker logs --since "$3" gps 2>&1 | grep -q '\[upstream\] 已連上' && return 0
         docker logs --since "$3" gps 2>&1 | grep -qE '\[upstream\] (連不到|用戶端憑證讀不到)' && return 1

@@ -64,6 +64,7 @@ flowchart LR
 | [docs/setup.md](docs/setup.md) | 從零開始架設 |
 | [docs/configuration.md](docs/configuration.md) | 每個設定值的說明和產生方式 |
 | [docs/operations.md](docs/operations.md) | 日常使用、出狀況怎麼辦、還原、更新映像 |
+| [docs/ci.md](docs/ci.md) | 每次推送自動跑的檢查（`tools/ci/run.sh`），以及 CD 的規劃 |
 | [docs/latency.md](docs/latency.md) | 延遲拆解和量測方法 |
 | [docs/decisions.md](docs/decisions.md) | 為什麼這樣設計（含「要不要推到 Docker Hub」） |
 | [docs/tiles.md](docs/tiles.md) | 地圖圖資和 OpenStreetMap 的署名 |

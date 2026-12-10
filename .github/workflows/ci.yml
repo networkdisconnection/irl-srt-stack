@@ -1,0 +1,44 @@
+# CI: every push and pull request runs tools/ci/run.sh (details in docs/ci.md).
+# No third-party actions and no secrets: the only credential is the job's own read-only token,
+# used once to fetch this repo. Nothing is deployed from here (see docs/ci.md, "CD").
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # Plain git instead of actions/checkout: the repo uses SHA-256 object IDs, and this keeps
+      # the workflow free of third-party code. The token goes in a header, never into .git/config.
+      - name: Fetch the commit
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q --object-format=sha256 .
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraheader="$AUTH" fetch -q --no-tags --depth=1 \
+            "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          echo "checked out $(git rev-parse HEAD)"
+
+      - name: Tool versions
+        run: |
+          python3 --version; docker --version; docker compose version
+          openssl version; pwsh --version
+
+      - name: Run all checks
+        run: tools/ci/run.sh
