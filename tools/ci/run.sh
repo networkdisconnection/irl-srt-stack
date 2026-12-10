@@ -163,16 +163,19 @@ powershell_parse() {
         [ -n "${CI:-}" ] && return 1   # GitHub's runners have it: missing there is a failure
         return 77
     fi
-    # shellcheck disable=SC2046,SC2016
-    pwsh -NoProfile -NonInteractive -Command '
-        $bad = 0
-        foreach ($f in $args) {
-            $errs = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errs)
-            if ($errs) { $bad++; $errs | ForEach-Object { "{0}:{1} {2}" -f $f, $_.Extent.StartLineNumber, $_.Message } }
-            else { "ok   $f" }
-        }
-        exit [int]($bad -gt 0)' $(cat "$TMP/ps.txt")
+    # -File, not -Command: with -Command the file names are glued onto the script text, not passed as $args.
+    cat > "$TMP/parse.ps1" <<'PS1'
+$bad = 0
+foreach ($f in $args) {
+    $errs = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errs)
+    if ($errs) { $bad++; $errs | ForEach-Object { "{0}:{1} {2}" -f $f, $_.Extent.StartLineNumber, $_.Message } }
+    else { "ok   $f" }
+}
+exit [int]($bad -gt 0)
+PS1
+    # shellcheck disable=SC2046
+    pwsh -NoProfile -NonInteractive -File "$TMP/parse.ps1" $(cat "$TMP/ps.txt")
 }
 
 step "public check (gitleaks, IPv4, coordinates, denylist)" check_public
