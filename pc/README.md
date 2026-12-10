@@ -60,8 +60,8 @@
 | 來源 | 網址 | 大小 |
 |---|---|---|
 | 串流狀態 | `http://<PI_IP>:8097/obs-delay-overlay.html` | 600×180 |
-| 遙測 | `http://<PI_IP>:8097/irl-telemetry.html` | 980×150 |
-| GPS地圖 | `http://<PI_IP>:8097/gps-map.html` | 380×300 |
+| 遙測 | `http://<PI_IP>:8097/irl-telemetry.html` | 980×230（下方有日期時間條；高度 150 會切掉它） |
+| GPS地圖 | `http://<PI_IP>:8097/gps-map.html` | 380×300（頁面會填滿來源，要更大就直接加大；網址加 `?zoom=0.5` / `?zoom=-0.5` 整體拉近 / 拉遠） |
 | 離場動畫 | `http://<PI_IP>:8097/leave-scene.html` | 1920×1080 |
 
 - 從 OBS 33 起，「本機檔案」模式的頁面連不到區網，所以浮層一律用網址載入。

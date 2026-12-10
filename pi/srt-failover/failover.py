@@ -24,6 +24,10 @@ VPS 恢復、而且連續正常 10 分鐘後，再改回 VPS。只用 Python 標
   - 每次改完都用 API 讀回確認；失敗就重試，最多 3 次，之後記一筆錯誤，60 秒後再試（成功前不重複記錄）。
   - 啟動時先讀 DNS 目前指向哪裡，從那個狀態接著運作，啟動時不改 DNS。
   - 每 60 秒重讀一次 DNS 記錄；被手動改掉時，從新的狀態接著運作。
+  - 家裡連不到 Cloudflare API（連線錯誤，不是 Cloudflare 回錯誤）時，代表可能是家裡或 Pi 自己斷網：
+    這段期間 VPS 的檢查失敗不算數；要切到家裡時遇到連線錯誤，這次就不切、不重試，並把失敗次數歸零。
+    網路恢復、讀到 DNS 記錄之後，VPS 要再連續失敗 3 次才會切。（不然 Pi 斷網再接回的那一刻，
+    Cloudflare 已經連得上、VPS 檢查還沒恢復，就會誤切到家裡。）
   - log 只在狀態改變時寫一行（時間、方向、原因）；token 不會出現在 log 裡。
 """
 import json
@@ -116,6 +120,10 @@ class CFError(Exception):
     pass
 
 
+class CFNetError(CFError):
+    """連不到 Cloudflare API（DNS、逾時、連線錯誤），不是 Cloudflare 回了錯誤。"""
+
+
 def cf(method, path, body=None):
     try:
         with open(TOKEN_FILE, encoding="utf-8") as fh:
@@ -136,8 +144,10 @@ def cf(method, path, body=None):
             d = json.load(e)
         except ValueError:
             raise CFError("Cloudflare 回 HTTP %d" % e.code)
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        raise CFError("連不到 Cloudflare API（%s）" % why(e))
+    except (urllib.error.URLError, OSError) as e:
+        raise CFNetError("連不到 Cloudflare API（%s）" % why(e))
+    except ValueError as e:
+        raise CFError("Cloudflare 的回應看不懂（%s）" % e.__class__.__name__)
     if not isinstance(d, dict) or not d.get("success"):
         errs = d.get("errors") if isinstance(d, dict) else None
         raise CFError("Cloudflare 回錯誤：%s" % ("；".join("%s %s" % (x.get("code"), x.get("message"))
@@ -234,6 +244,7 @@ class Controller:
         self.notes = {}             # 目前成立的狀況（只在剛成立時記一行 log）
         self.failing = None         # 切換一直失敗中時，記著要切去哪裡
         self.retry_at = 0.0
+        self.net_down = False       # 最近一次呼叫 Cloudflare API 是連線錯誤：家裡或 Pi 可能斷網
 
     def where(self):
         if self.target in WHERE:
@@ -253,8 +264,11 @@ class Controller:
             rec = get_record()
         except CFError as e:
             self.dns_err = str(e)
+            if isinstance(e, CFNetError):
+                self.net_down = True
             return
         self.dns_err = None
+        self.net_down = False
         prev = self.target
         self.rec = rec
         self.target = "vps" if rec["content"] == VPS_IP else "home" if rec["content"] == HOME_IP else "other"
@@ -318,6 +332,22 @@ class Controller:
         for i in range(1, 4):
             try:
                 back = set_record(self.rec["id"], ip)
+            except CFNetError as e:
+                if want != "home":
+                    err = str(e)
+                    if i < 3:
+                        time.sleep(RETRY_WAIT[min(i - 1, len(RETRY_WAIT) - 1)])
+                    continue
+                # 要切到家裡卻連不到 Cloudflare：多半是家裡或 Pi 自己斷網，VPS 的失敗不算數。
+                self.net_down = True
+                self.vps_fail = 0
+                if self.failing != want:
+                    log("不切到家裡：%s，可能是家裡或 Pi 自己斷網，VPS 的檢查失敗先不算數；"
+                        "網路恢復後要再連續失敗 %d 次才會切" % (e, FAILS))
+                self.failing = want
+                self.retry_at = time.monotonic() + HOLDOFF
+                self.dns_at = None
+                return False
             except CFError as e:
                 err = str(e)
                 if i < 3:
@@ -355,10 +385,17 @@ class Controller:
             self.vps_good = 0
             self.vps_good_since = None
             self.vps_err = v_err
+        held = False
+        if not v_ok and self.net_down:
+            self.vps_fail = 0   # 家裡連不到 Cloudflare：這次失敗不算數
+            held = True
         self.vps_ok = v_ok
         self.home_ok, self.home_err = h_ok, h_err
 
         active = {}
+        if held:
+            active["net_down"] = ("家裡連不到 Cloudflare API（可能是家裡或 Pi 自己斷網），VPS 的檢查失敗先不算數，"
+                                  "網路恢復後重新計算")
         if self.dns_err:
             active["dns_err"] = "%s讀不到 DNS 記錄：%s（讀到之前不會切換）" % (
                 "啟動：模式「%s」；" % MODES[self.mode] if self.target is None else "", self.dns_err)

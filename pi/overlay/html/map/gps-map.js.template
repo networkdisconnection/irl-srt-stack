@@ -15,8 +15,13 @@ const CONFIG = {
   hideAfter:  0,           // 秒:超過就整個淡出;0 = 永遠不淡出
   offlineHideAfter: 0,     // 秒:接收端連不上超過這麼久就淡出;0 = 永遠不淡出
   maskedMode: "hide",      // 進入隱私區時:"hide" 整個淡出 / "badge" 留著外框、顯示 MASKED
-  // 依速度自動縮放:[時速上限, 縮放等級]。15.6 級時這張 380 寬的地圖大約涵蓋 540 公尺。
-  zooms:      [[8, 15.6], [25, 14.9], [60, 14.1], [Infinity, 13.3]],
+  // 依速度連續縮放(像遊戲小地圖):越快看得越遠,停下來就慢慢拉近。[時速, 縮放等級],中間線性內插。
+  // 走路時 16.6 級,380 寬約涵蓋 270 公尺。
+  // 網址加 ?zoom=-0.5 或 ?zoom=0.5 可以整體再拉遠 / 拉近,方便在 OBS 裡試。
+  zoomCurve:  [[0, 16.6], [6, 16.4], [15, 15.9], [30, 15.2], [60, 14.5], [100, 13.9], [160, 13.4]],
+  zoomAdjust: 0,           // 整體加減幾級(?zoom= 會蓋過)
+  zoomStep:   0.15,        // 目標跟目前差不到這麼多就不動,避免速度小抖動讓地圖一直縮放
+  speedSmooth: 0.35,       // 速度平滑(0–1,越小越平滑):紅燈一停不會馬上拉到最近
   ease:       1800,        // 位置更新時,地圖滑過去要多久(毫秒)
   labels:     true,        // 地圖上沿著路畫路名(網址加 ?labels=0 可以暫時關掉比較)
   street:     true,        // 左下角顯示「目前所在的路」(網址加 ?street=0 可以暫時關掉)
@@ -33,6 +38,7 @@ const DEMO = params.has("demo");          // ?demo=1 → 用假資料繞圈,方�
 // ?demo=1&at=<緯度>,<經度> → 改在指定的位置繞圈,用來檢查各區域的圖資
 const DEMO_AT = (params.get("at") || "25.0478,121.5170").split(",").map(Number);
 for (const k of ["labels", "street", "speed"]) if (params.has(k)) CONFIG[k] = params.get(k) !== "0";
+if (params.has("zoom") && isFinite(parseFloat(params.get("zoom")))) CONFIG.zoomAdjust = parseFloat(params.get("zoom"));
 
 // ── 地圖 ─────────────────────────────────────────────────────────────
 maplibregl.setWorkerUrl(new URL("./maplibre-gl-worker.mjs", import.meta.url).href);
@@ -61,7 +67,7 @@ let region = regions[0] || null;
 
 const map = new maplibregl.Map({
   container: "map", style,
-  center: [121.5170, 25.0478], zoom: CONFIG.zooms[0][1],
+  center: [121.5170, 25.0478], zoom: CONFIG.zoomCurve[0][1] + CONFIG.zoomAdjust,
   interactive: false, attributionControl: false,              // 版權字樣自己畫在頁尾
   fadeDuration: 0, renderWorldCopies: false,
   canvasContextAttributes: { antialias: true },
@@ -137,7 +143,9 @@ function setStreet(name) {
 let lastKmh = 0;
 function updateStreet() {
   if (!ROAD_LAYERS.length || hud.classList.contains("off")) return;
-  const c = map.project(map.getCenter()), r = CONFIG.streetRadius, slow = lastKmh < 25;
+  // 半徑跟著縮放換算,維持約 30 公尺(拉近時像素變多)
+  const r = Math.max(14, Math.min(48, CONFIG.streetRadius * 2 ** (map.getZoom() - 15.6)));
+  const c = map.project(map.getCenter()), slow = lastKmh < 25;
   const dist = {};                                      // 路名 → 最近距離(像素,含加權)
   for (const f of map.queryRenderedFeatures([[c.x - r, c.y - r], [c.x + r, c.y + r]], { layers: ROAD_LAYERS })) {
     const p = f.properties, w = ROAD_KINDS[p.kind];
@@ -180,7 +188,15 @@ function setState(text, cls, { visible = true, dim = false } = {}) {
   setTimeout(() => hud.classList.remove("glitch"), 450);
 }
 
-const zoomFor = kmh => CONFIG.zooms.find(z => (kmh || 0) < z[0])[1];
+function zoomFor(kmh) {
+  const z = CONFIG.zoomCurve, v = Math.max(0, kmh || 0);
+  let out = z[z.length - 1][1];
+  for (let i = 1; i < z.length; i++) {
+    if (v <= z[i][0]) { const [a, za] = z[i - 1], [b, zb] = z[i]; out = za + (zb - za) * (v - a) / (b - a); break; }
+  }
+  return Math.max(3, Math.min(19, out + CONFIG.zoomAdjust));
+}
+let smoothKmh = null;
 // 多久沒更新:6m / 2h / 3d —— 標在 NO SIGNAL 後面,觀眾看得出那是「最後位置」
 const ago = s => !isFinite(s) ? "" : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
 let lastTrackKey = "", lastOk = Date.now(), everShown = false, curZoom = map.getZoom();
@@ -224,7 +240,12 @@ function apply(d) {
   setHeading(stale ? null : d.heading);
   setSpeed(stale ? null : d.kmh);
   lastKmh = typeof d.kmh === "number" ? d.kmh : 0;
-  const zoom = stale ? curZoom : zoomFor(d.kmh);
+  if (!stale) {
+    const k = typeof d.kmh === "number" && isFinite(d.kmh) ? Math.max(0, d.kmh) : 0;
+    smoothKmh = smoothKmh === null ? k : smoothKmh + CONFIG.speedSmooth * (k - smoothKmh);
+  }
+  const want = stale || smoothKmh === null ? curZoom : zoomFor(smoothKmh);
+  const zoom = Math.abs(want - curZoom) < CONFIG.zoomStep ? curZoom : Math.round(want * 100) / 100;
   const c = map.getCenter();
   if (Math.abs(c.lng - d.lon) > 1e-7 || Math.abs(c.lat - d.lat) > 1e-7 || zoom !== curZoom) {
     curZoom = zoom;

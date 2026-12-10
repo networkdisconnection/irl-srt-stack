@@ -9,7 +9,8 @@
   --cut:14px;             /* 斜切角的大小 */
 }
 *{margin:0;padding:0;box-sizing:border-box}
-html,body{width:380px;height:300px;background:transparent;overflow:hidden}
+/* 填滿 OBS 瀏覽器來源:來源設多大,地圖就多大(原本固定 380×300)。 */
+html,body{width:100vw;height:100vh;background:transparent;overflow:hidden}
 body{font-family:"Bahnschrift","Consolas","Cascadia Mono","DejaVu Sans Mono",monospace;
      color:var(--y);-webkit-font-smoothing:antialiased}
 

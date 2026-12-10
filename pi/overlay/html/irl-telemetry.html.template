@@ -14,7 +14,7 @@
     /* 等寬字的中文會掉 fallback,跟數字的字重對不齊,而且字腔窄、縮小後更早糊。
        改用 JhengHei UI,數字仍保留 tabular-nums 所以跳動時不會左右晃。 */
     font-family:"Microsoft JhengHei UI","Noto Sans TC","PingFang TC",system-ui,sans-serif;
-    display:flex;align-items:flex-start;justify-content:flex-start;padding:13px;
+    display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;padding:13px;
   }
   #bar{
     display:inline-flex;align-items:stretch;
@@ -46,6 +46,18 @@
 .v{color:#fff;text-shadow:0 2px 3px rgba(0,0,0,.8)}
 .v small{opacity:.85}
 .sub{color:rgba(255,255,255,.82);font-weight:600;text-shadow:0 1px 2px rgba(0,0,0,.85)}
+
+/* 日期時間:掛在資訊列下方的小條,不加寬上面那條(OBS 來源高度要約 230)。
+   樣式跟資訊列同一套(底色、邊框、字),時間用跟數值同款的粗體等寬數字。 */
+#clock{display:inline-flex;align-items:baseline;gap:14px;margin-top:8px;padding:8px 20px 9px;
+  background:rgba(6,8,12,.9);border:1px solid rgba(255,255,255,.22);border-radius:12px;
+  box-shadow:0 4px 18px rgba(0,0,0,.55);white-space:nowrap}
+#clock .date{font-size:24px;font-weight:700;letter-spacing:.04em;color:rgba(255,255,255,.92);
+  text-shadow:0 1px 2px rgba(0,0,0,.85)}
+#clock .time{font-size:34px;font-weight:700;color:#fff;font-variant-numeric:tabular-nums;
+  text-shadow:0 2px 3px rgba(0,0,0,.8)}
+#clock .zone{font-size:20px;font-weight:700;color:#38d9a2;text-shadow:0 1px 2px rgba(0,0,0,.85)}
+#clock .zone:empty{display:none}
 </style>
 </head>
 <body>
@@ -66,6 +78,7 @@
     <div class="col"><span class="k">電量</span>
       <span class="v" id="batt">--<small>%</small></span></div></div>
 </div>
+<div id="clock"><span class="date" id="clk-date">----年--月--日</span><span class="time" id="clk-time">--:--</span><span class="zone" id="clk-zone"></span></div>
 
 <script>
 "use strict";
@@ -196,6 +209,52 @@ async function tick(){
   try{ await tick(); }catch(e){ /* 任何意外都不要讓迴圈停掉 */ }
   setTimeout(loop, CONFIG.interval);
 })();
+
+// ── 日期時間 ──
+// 時間來自 OBS 電腦的時鐘,時區跟著主播「人在哪裡」:/gps 不給座標,所以每分鐘問一次 /map,
+// 只拿經緯度判斷在哪一國,座標不上畫面也不存。出國時(電腦在家裡)顯示的是當地時間,並標「<國名>時間」。
+// 在隱私區、沒定位、接收端離線時沿用上一次的判斷;從沒判斷過就用台灣時間。網址加 ?tz=7 可以強制。
+const ZONES = [
+  // [名稱, UTC 偏移(小時), [西, 南, 東, 北]]
+  ["",     8, [118.0, 21.7, 122.2, 26.5]],   // 台灣(含金門馬祖):不標
+  // ["<國名>", <UTC 偏移>, [西, 南, 東, 北]],   // 出國時把目的地加在這裡,會標「<國名>時間」
+];
+const HOME_TZ = 8;
+let zone = { name: "", tz: HOME_TZ };
+const tzParam = new URLSearchParams(location.search).get("tz");
+if (tzParam !== null && isFinite(parseFloat(tzParam))) zone = { name: "", tz: parseFloat(tzParam), fixed: true };
+
+async function locate(){
+  if (zone.fixed) return;
+  try{
+    const r = await fetch(CONFIG.endpoint.replace(/\/gps$/, "/map") + (CONFIG.token ? "?t=" + encodeURIComponent(CONFIG.token) : ""), {cache:"no-store"});
+    if(!r.ok) return;
+    const d = await r.json();
+    if(d.hidden || !fin(d.lat) || !fin(d.lon)) return;
+    const z = ZONES.find(([, , b]) => d.lon >= b[0] && d.lat >= b[1] && d.lon <= b[2] && d.lat <= b[3]);
+    if (z) zone = { name: z[0], tz: z[1] };
+  }catch(e){ /* 下一分鐘再試 */ }
+}
+
+const WEEK = ["日","一","二","三","四","五","六"];
+let lastClock = "";
+function drawClock(){
+  const t = new Date(Date.now() + zone.tz * 3600e3);     // 用 UTC 欄位讀,就是當地時間
+  const p = n => String(n).padStart(2, "0");
+  const date = `${t.getUTCFullYear()}年${t.getUTCMonth() + 1}月${t.getUTCDate()}日 週${WEEK[t.getUTCDay()]}`;
+  const time = `${p(t.getUTCHours())}:${p(t.getUTCMinutes())}`;
+  const name = zone.name ? `${zone.name}時間` : "";
+  const key = date + time + name;
+  if (key === lastClock) return;
+  lastClock = key;
+  $("clk-date").textContent = date;
+  $("clk-time").textContent = time;
+  $("clk-zone").textContent = name;
+}
+drawClock();
+setInterval(drawClock, 1000);
+locate().then(drawClock);
+setInterval(() => locate().then(drawClock), 60000);
 </script>
 </body>
 </html>
