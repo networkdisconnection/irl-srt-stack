@@ -1,36 +1,57 @@
 #!/usr/bin/env bash
 # CI checks for this repo. Runs the same way on GitHub Actions and on your own machine:
-#     tools/ci/run.sh            (from anywhere; needs bash, python3, openssl and docker)
+#     tools/ci/run.sh            everything (from anywhere; needs bash, python3, openssl and docker)
+#     tools/ci/run.sh checks     files, templates, configs and unit tests
+#     tools/ci/run.sh stack      the whole stack, started for real on a Docker network of its own
+#                                (also needs ffmpeg with SRT, and Chrome for the overlay pages)
 # Nothing here touches a running service: every template is rendered with the fake values in
 # tools/ci/ci.env into a temporary folder, and each config is checked with the same pinned image
 # that runs it in production (nginx -t, caddy validate, nft -c, docker compose config).
-# Prints one PASS / FAIL / SKIP line per check at the end; exit code 1 if any check failed.
+# Checks that do not depend on each other run at the same time. Prints one PASS / FAIL / SKIP line
+# per check at the end; exit code 1 if any check failed.
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 ROOT=$PWD
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 CI_ENV=$ROOT/tools/ci/ci.env
+PART=${1:-all}
+case $PART in all | checks | stack) ;; *) echo "usage: tools/ci/run.sh [checks|stack]"; exit 2 ;; esac
 
 # Pinned helper images (multi-arch index digests). The service images come from the compose files.
 NODE_IMG=node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4
 SHELLCHECK_IMG=koalaman/shellcheck-alpine:v0.11.0@sha256:9955be09ea7f0dbf7ae942ac1f2094355bb30d96fffba0ec09f5432207544002
 ALPINE_IMG=alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
 
-RESULTS=()
-FAILED=0
-step() {   # step "name" command...  (exit 0 = PASS, 77 = SKIP, anything else = FAIL)
-    local name=$1 rc
+names=()
+step() {   # step "name" command...  Starts it, at most four at a time (exit 0 = PASS, 77 = SKIP, anything else = FAIL)
+    local log=$TMP/step${#names[@]}
+    names+=("$1")
     shift
-    [ -n "${GITHUB_ACTIONS:-}" ] && echo "::group::$name" || echo "== $name"
-    "$@"
-    rc=$?
-    [ -n "${GITHUB_ACTIONS:-}" ] && echo "::endgroup::"
-    case $rc in
-        0) RESULTS+=("PASS  $name") ;;
-        77) RESULTS+=("SKIP  $name") ;;
-        *) RESULTS+=("FAIL  $name"); FAILED=1 ;;
-    esac
+    while [ "$(jobs -rp | wc -l)" -ge 4 ]; do wait -n; done
+    { local t=$SECONDS; "$@"; echo "$? $((SECONDS - t))" > "$log.rc"; } > "$log.log" 2>&1 &
+}
+finish() {   # prints what every step said, then the list. On GitHub also a table in the summary and the end of a failed step as an annotation
+    local i rc took line failed=0 results=()
+    wait
+    for i in "${!names[@]}"; do
+        rc=stopped took="?"
+        [ ! -f "$TMP/step$i.rc" ] || read -r rc took < "$TMP/step$i.rc"
+        case $rc in 0) line=PASS ;; 77) line=SKIP ;; *) line=FAIL; failed=1 ;; esac
+        results+=("$line  ${names[i]} ($took s)")
+        if [ -n "${GITHUB_ACTIONS:-}" ] && [ $line != FAIL ]; then
+            echo "::group::${results[i]}"; cat "$TMP/step$i.log"; echo "::endgroup::"
+        else
+            echo "== ${results[i]}"; cat "$TMP/step$i.log"
+        fi
+        [ -z "${GITHUB_ACTIONS:-}" ] || [ $line != FAIL ] ||
+            echo "::error title=${names[i]}::$(grep -v '^PASS' "$TMP/step$i.log" | tail -n 25 | cut -c1-300 | sed 's/%/%25/g; s/\r/%0D/g' | sed ':a;N;$!ba;s/\n/%0A/g')"
+    done
+    echo
+    printf '%s\n' "${results[@]}"
+    [ -z "${GITHUB_STEP_SUMMARY:-}" ] || { echo "### $PART"; printf '%s\n' '```' "${results[@]}" '```'; } >> "$GITHUB_STEP_SUMMARY"
+    [ $failed -eq 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
+    exit $failed
 }
 image_of() { sed -n -E 's/^[[:space:]]*image:[[:space:]]*([^[:space:]#]+).*/\1/p' "$1" | head -n 1; }
 files_with_shebang() { git ls-files -z | xargs -0 grep -l -I -E "^#!.*($1)" -- 2>/dev/null | grep -v '^tools/ci/run.sh$' || true; }
@@ -41,28 +62,38 @@ check_public() {
 
 python_syntax() {
     { git ls-files '*.py'; files_with_shebang 'python'; } | sort -u > "$TMP/py.txt"
-    python3 -I - "$TMP/py.txt" "$TMP/pyc" <<'PY'
-import os, py_compile, sys
+    python3 -I - "$TMP/py.txt" <<'PY'
+import ast, sys
 files = [l.strip() for l in open(sys.argv[1]) if l.strip()]
 bad = 0
-for i, f in enumerate(files):
+for f in files:
+    text = open(f, encoding="utf-8").read()
     try:
-        py_compile.compile(f, cfile=os.path.join(sys.argv[2], "%d.pyc" % i), doraise=True)
-    except py_compile.PyCompileError as e:
+        tree = ast.parse(text, f)
+        compile(tree, f, "exec")
+    except SyntaxError as e:
         bad += 1
-        print(e.msg)
+        print("%s:%s %s" % (f, e.lineno, e.msg))
+        continue
+    used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    for n in ast.walk(tree):
+        for a in n.names if isinstance(n, (ast.Import, ast.ImportFrom)) else []:
+            name = (a.asname or a.name).split(".")[0]
+            if name not in used:
+                bad += 1
+                print("%s:%d imports %s and does not use it" % (f, n.lineno, name))
 print("%d file(s), %d error(s)" % (len(files), bad))
 sys.exit(1 if bad else 0)
 PY
 }
 
 unit_tests() {
-    local t rc=0
-    for t in tests/test_*.py; do
-        echo "-- $t"
-        python3 -I -B "$t" || rc=1
-    done
-    return $rc
+    # in the image that runs these programs, with the same limits
+    docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges -u "$(id -u):$(id -g)" \
+        -v "$ROOT:/repo:ro" -w /repo "$(image_of pi/srt-failover/compose.yaml)" sh -c '
+            rc=0
+            for t in tests/test_*.py; do echo "-- $t"; python3 -I -B "$t" || rc=1; done
+            exit $rc'
 }
 
 render_all() {
@@ -83,18 +114,21 @@ js_syntax() {
         sh -c 'rc=0; for f in /js/*; do node --check "$f" || { echo "syntax error: ${f#/js/}"; rc=1; }; done; exit $rc'
 }
 
-compose_config() {
-    local f d rc=0
-    for f in $(cd "$TMP/r" && find . -name compose.yaml | sort); do
-        d=$TMP/r/${f%/compose.yaml}
-        cp "$CI_ENV" "$d/.env"
-        if docker compose --project-directory "$d" -f "$d/compose.yaml" config -q; then
-            echo "ok   ${f#./}"
-        else
-            echo "FAIL ${f#./}"; rc=1
-        fi
+compose_files() {   # docker compose config, pinned images, no privileges
+    local d
+    for d in "$TMP"/r/*/*/; do cp "$CI_ENV" "$d/.env"; done
+    python3 -I -B tools/ci/compose_check.py "$TMP/r"
+}
+
+systemd_units() {   # in a folder of its own, with an empty stand-in for every program they start
+    local r=$TMP/systemd b
+    mkdir -p "$r/etc/systemd/system" "$r/usr/lib/systemd"
+    cp -r /usr/lib/systemd/system "$r/usr/lib/systemd/"
+    cp pi/systemd/*.* vps/firewall/*.service "$r/etc/systemd/system/"
+    for b in $(sed -n -E 's/^Exec[A-Za-z]*=([^ ]+).*/\1/p' pi/systemd/*.service vps/firewall/*.service | sort -u); do
+        install -D -m 755 /dev/null "$r$b"
     done
-    return $rc
+    systemd-analyze verify --root="$r" --man=no "$r"/etc/systemd/system/*
 }
 
 dummy_certs() {   # a throwaway CA and client certificate, only so the configs can be loaded
@@ -109,7 +143,6 @@ dummy_certs() {   # a throwaway CA and client certificate, only so the configs c
 nginx_test() {
     local img
     img=$(image_of pi/overlay/compose.yaml)
-    [ -f "$TMP/mtls/client.crt" ] || dummy_certs || return 1
     docker run --rm --network none \
         -v "$TMP/r/pi/overlay/overlay.conf:/etc/nginx/conf.d/default.conf:ro" \
         -v "$TMP/r/pi/overlay/html:/usr/share/nginx/html:ro" \
@@ -121,7 +154,6 @@ nginx_test() {
 caddy_validate() {
     local img
     img=$(image_of vps/caddy/compose.yaml)
-    [ -f "$TMP/mtls/ca.crt" ] || dummy_certs || return 1
     printf 'ci:ci-fake' | base64 > "$TMP/mtx-api-basic"
     chmod 644 "$TMP/mtx-api-basic"
     docker run --rm --network none \
@@ -178,19 +210,23 @@ PS1
     pwsh -NoProfile -NonInteractive -File "$TMP/parse.ps1" $(cat "$TMP/ps.txt")
 }
 
-step "public check (gitleaks, IPv4, coordinates, denylist)" check_public
-step "python syntax" python_syntax
-step "unit tests" unit_tests
-step "render templates with fake values" render_all
-step "javascript syntax" js_syntax
-step "docker compose config" compose_config
-step "nginx -t (overlay)" nginx_test
-step "caddy validate (VPS)" caddy_validate
-step "nft -c (VPS firewall)" nft_check
-step "shellcheck" shell_check
-step "powershell parse" powershell_parse
+stack() {   # exit code 77 = a tool is missing on this machine (never on GitHub)
+    python3 -I -B tests/stack/stack.py
+}
 
-echo
-printf '%s\n' "${RESULTS[@]}"
-[ $FAILED -eq 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
-exit $FAILED
+if [ "$PART" != stack ]; then
+    render_all && dummy_certs || exit 1      # the others need these two
+    step "public check (gitleaks, IPv4, coordinates, denylist)" check_public
+    step "unit tests" unit_tests
+    step "python syntax and imports" python_syntax
+    step "javascript syntax" js_syntax
+    step "compose files: valid, pinned, unprivileged" compose_files
+    step "nginx -t (overlay)" nginx_test
+    step "caddy validate (VPS)" caddy_validate
+    step "nft -c (VPS firewall)" nft_check
+    step "systemd units" systemd_units
+    step "shellcheck" shell_check
+    step "powershell parse" powershell_parse
+fi
+[ "$PART" = checks ] || step "the whole stack: SRT, GPS, overlay, switching" stack
+finish

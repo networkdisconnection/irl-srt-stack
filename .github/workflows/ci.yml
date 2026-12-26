@@ -17,9 +17,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  checks:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+  ci:
+    name: ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [checks, stack]      # the two halves of tools/ci/run.sh, at the same time
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
     steps:
       # Plain git instead of actions/checkout: the repo uses SHA-256 object IDs, and this keeps
       # the workflow free of third-party code. The token goes in a header, never into .git/config.
@@ -38,7 +43,17 @@ jobs:
       - name: Tool versions
         run: |
           python3 --version; docker --version; docker compose version
-          openssl version; pwsh --version
+          openssl version; pwsh --version; google-chrome --version
 
-      - name: Run all checks
-        run: tools/ci/run.sh
+      - name: Install ffmpeg
+        if: matrix.part == 'stack'
+        run: |
+          # Ubuntu's mirrors sometimes hang: download first, with a time limit, and continue where it stopped
+          export DEBIAN_FRONTEND=noninteractive
+          apt() { sudo -E timeout -k 5 "$1" apt-get -qq -o Acquire::http::Timeout=15 -o Acquire::Retries=2 "${@:2}" >/dev/null; }
+          for i in 1 2 3 4; do apt 90 update && apt 120 install -y --no-install-recommends --download-only ffmpeg && break; done
+          apt 180 install -y --no-install-recommends ffmpeg
+          ffmpeg -hide_banner -version | head -n 1
+
+      - name: Run the checks
+        run: tools/ci/run.sh ${{ matrix.part }}
