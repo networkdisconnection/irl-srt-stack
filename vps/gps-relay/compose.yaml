@@ -2,7 +2,7 @@
 services:
   gps-relay:
     # 釘版本 + digest（和 Pi 的 GPS 接收端同一個基底映像）；只用標準函式庫，不另外裝套件
-    image: python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
+    image: python:3.12-alpine@sha256:cacea6413405af7efdaae645a67f890109dc8a3b5f138162491a2e56e87306a8
     container_name: gps-relay
     restart: unless-stopped
     # tini 當 PID 1:docker stop 送的 SIGTERM 會轉給 Python,不必等 10 秒被強制結束

@@ -5,7 +5,7 @@
 services:
   srt-failover:
     # 只用 Python 標準函式庫，不用 build；釘 digest（和 gps 的 Dockerfile 用同一個 python:3.12-alpine）。
-    image: python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
+    image: python:3.12-alpine@sha256:cacea6413405af7efdaae645a67f890109dc8a3b5f138162491a2e56e87306a8
     container_name: srt-failover
     restart: unless-stopped
 

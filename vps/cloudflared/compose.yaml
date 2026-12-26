@@ -7,12 +7,19 @@
 services:
   cloudflared:
     # 釘版本和多架構 digest。升級時改成新版本的 tag@digest,再 pull、up -d。
-    image: cloudflare/cloudflared:2026.11.1@sha256:e613aadbc2d9511785d2e67a86b0c8ac18dd63a3f9af0d06faf04cbfdcb35f2d
+    image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
     container_name: cloudflared
     restart: unless-stopped
     command: tunnel --no-autoupdate run
     environment:
       TUNNEL_TOKEN: "${TUNNEL_TOKEN:?請在 .env 設定 TUNNEL_TOKEN}"
+    # 容器強化:檔案系統唯讀、不能提權、拿掉所有 capability(映像本身就不是 root)
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
     networks:
       - proxy_net
 

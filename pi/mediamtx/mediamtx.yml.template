@@ -1,5 +1,5 @@
 ###############################################################################
-# IRL 中繼 — Pi 上的 MediaMTX v1.21.4(備援收流,只開 SRT)
+# IRL 中繼 — Pi 上的 MediaMTX(備援收流,只開 SRT)
 #
 #   平常:      Moblin ──SRT──▶ VPS 的 MediaMTX ──▶ OBS
 #   VPS 掛了:  Moblin ──SRT──▶ 家裡固定 IP(WAN2,UDP 8890 轉發)──▶ 這裡 :8890 路徑 irl ──▶ OBS

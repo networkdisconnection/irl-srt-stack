@@ -1,7 +1,7 @@
 # IRL 中繼 — Pi 上的 MediaMTX(備援收流:VPS 掛掉時,手機經家裡固定 IP 那條線推到這裡)
 services:
   mediamtx:
-    image: bluenviron/mediamtx:1.21.4@sha256:c730bccdbc8739f8f0c13cefe9bea8b61926f599b88fa4d0d229baa91846c7bc   # 釘版本和多架構 digest(和 VPS 同一個);升級時兩個一起改,不要用 latest
+    image: bluenviron/mediamtx:1.23.0@sha256:f4834aaaae8fc4ddd120c19e2355d970a3d261202a9050c4fa69e56c55ef8b4a   # 釘版本和多架構 digest(和 VPS 同一個);升級時兩個一起改,不要用 latest
     container_name: mediamtx
     restart: unless-stopped
 

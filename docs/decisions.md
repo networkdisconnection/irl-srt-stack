@@ -5,6 +5,9 @@
 - SRT 的 passphrase 會加密影像；`streamid` 可以帶帳號和密碼，推流和讀取用不同的權限。
 - 所以兩台 MediaMTX 都只開 SRT，RTMP 全部關掉。
 
+## MediaMTX 至少要 1.23.0
+1.21.4 到 1.22.1 有一個 SRT 的錯誤（[#6698](https://github.com/bluenviron/mediamtx/issues/6698)）：同一條連線每播約 71.6 分鐘，畫面可能停住不動，要重新連線才會好。原因是 SRT 封包的時間戳記是 32 位元的微秒，每 71.6 分鐘就會繞回 0，那幾版在繞回去的時候會算錯。自己測過：1.21.4 的 30 條連線有 23 條會停住，1.23.0 一條都沒有。
+
 ## Moblin 用 Official（libsrt）實作
 Moblin 有不只一種 SRT 實作。只有 **Official**（libsrt）會把網址裡的 `passphrase` 套用到連線上；用其他實作時，伺服器要求 passphrase 的話會連不上。
 

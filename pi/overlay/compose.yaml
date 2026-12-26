@@ -2,7 +2,7 @@
 # 沒有任何伺服器端程式：nginx 只送靜態檔，和轉發少數幾個唯讀的 API 網址。
 services:
   overlay:
-    image: nginx/nginx-unprivileged:1.30.7-alpine-slim@sha256:8432c57ac86f178741af2b89948bd9087cb9df1c415bc1ab4d23735c4f0e3e61   # 釘版本和多架構 digest;升級時兩個一起改
+    image: nginx/nginx-unprivileged:1.30.9-alpine-slim@sha256:2f4941bde3c236817a85477f838e0a327cca4f221a20d01bcd49d5b34153636f   # 釘版本和多架構 digest;升級時兩個一起改
     container_name: overlay
     restart: unless-stopped
 

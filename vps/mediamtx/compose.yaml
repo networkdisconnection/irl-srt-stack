@@ -2,7 +2,7 @@
 services:
   mediamtx:
     # 釘版本，再加上 digest：和 Pi 上跑的是同一個映像。升級時兩個都要改，不要用 latest。
-    image: bluenviron/mediamtx:1.21.4@sha256:c730bccdbc8739f8f0c13cefe9bea8b61926f599b88fa4d0d229baa91846c7bc
+    image: bluenviron/mediamtx:1.23.0@sha256:f4834aaaae8fc4ddd120c19e2355d970a3d261202a9050c4fa69e56c55ef8b4a
     container_name: mediamtx
     restart: unless-stopped
 

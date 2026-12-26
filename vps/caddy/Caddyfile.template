@@ -82,6 +82,9 @@ gps.${DOMAIN} {
 		}
 	}
 
+	# HSTS:只有這個名稱,不加 includeSubDomains
+	header Strict-Transport-Security "max-age=31536000"
+
 	request_body {
 		max_size 64KiB
 	}
