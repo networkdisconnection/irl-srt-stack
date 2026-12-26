@@ -1,4 +1,4 @@
-# gps：GPS 接收端（v5.1）
+# gps：GPS 接收端（v5.2）
 
 OwnTracks 的定位進來、OBS 浮層要的資料出去。`app.py` 只用 Python 標準函式庫。
 精確座標只留在這台 Pi 上；對外只查天氣，而且查之前先把座標四捨五入到 0.1 度（約 11 公里）。
@@ -23,6 +23,7 @@ iPhone（OwnTracks）──HTTPS──▶ VPS 的 gps-relay（只在記憶體，
 | `GET /health` | 健康檢查 | 都可以 |
 
 - `/gps`、`/map` 的 CORS 只回給 `CORS_ORIGINS`（預設 `http://<PI_IP>:8097`，OBS 浮層的來源）。區網裡的瀏覽器開到別的網頁，在背景讀這兩個端點會被擋下。
+- `/gps`、`/map` 只收用 IP、`localhost`、或 `CORS_ORIGINS` 裡的名稱連進來的請求，其他一律回 403。惡意網頁可以把自己的網域改指到這台 Pi（DNS rebinding），瀏覽器會以為是同一個來源、把座標交給它；那時請求帶的還是它自己的網域。想用自己的名稱開浮層，把 `CORS_ORIGINS` 改成那個名稱就可以。
 - 認證失敗只記一行（只記 IP，不記路徑和內容）。
 
 ## 設定

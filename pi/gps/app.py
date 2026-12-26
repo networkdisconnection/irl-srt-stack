@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-自架 GPS 接收端 v5 —— OwnTracks 進來,浮層出去。標準函式庫,零相依。
+自架 GPS 接收端 v5.2 —— OwnTracks 進來,浮層出去。標準函式庫,零相依。
 
 精確座標只存在這台機器上。對外只查天氣,而且查之前先把座標四捨五入到 0.1 度(約 11 公里)。
 /gps 回給浮層的內容不含 lat/lon。
@@ -25,6 +25,12 @@ v5.1(方案 B 第 3 階段):
             Vary: Origin。區網裡的瀏覽器開到別的網頁,在背景 fetch /gps、/map 會被瀏覽器擋下。
             /pos 本來就不給 CORS,不變
   RTMP      PRISM 退役:.env 不再設 STREAM_KEY,MTX_PATHS 的預設值就只剩 irl(程式本來就會略過空值)
+
+v5.2:
+  網域檢查  /gps、/map 只收用 IP、localhost 或浮層的來源連進來的。惡意網頁可以把自己的網域改指到這台 Pi
+            (DNS rebinding),瀏覽器就會當成同一個來源、把座標交給它;那時 Host 還是它的網域,回 403
+  /pub      chunked 的主體這裡不會解,改回 411。以前會回「收到了」,其實什麼都沒存
+            大到裝不下的數字當成沒有這個值,不會讓整筆失敗
 
 v4 相對 v3 的變更:
   推流狀態  nginx-rtmp 退役,改讀 MediaMTX(透過 overlay 8097 的唯讀閘道),
@@ -64,7 +70,7 @@ v3 相對 v2 的變更(都是 OWASP 掃描出來的):
   修正 OwnTracks 補送的佇列:比最新一筆還舊、或不是今天的定位一律略過,
        不然幾週前在別的城市的點會蓋掉目前位置、地名和軌跡
 """
-import base64, hmac, json, math, os, ssl, sys, threading, time
+import base64, hmac, json, math, os, re, ssl, sys, threading, time
 import urllib.error, urllib.parse, urllib.request
 from collections import deque
 from datetime import datetime, timezone, timedelta
@@ -185,7 +191,7 @@ def fnum(v, lo=None, hi=None):
         return None
     try:
         f = float(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if not math.isfinite(f):          return None
     if lo is not None and f < lo:     return None
@@ -564,6 +570,14 @@ def is_private(ip):
     return a == 10 or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168) or a == 127
 
 
+ADDRESS = re.compile(r"(\d{1,3}(\.\d{1,3}){3}|\[[0-9A-Fa-f:.]+\]|localhost)(:\d+)?", re.I)
+OVERLAY = {o.split("://", 1)[-1].rsplit(":", 1)[0].lower() for o in CORS_ORIGINS}      # 浮層的來源用的名稱
+
+def host_ok(host):
+    """v5.2:Host 是 IP、localhost 或浮層的來源才收。瀏覽器一定會帶 Host,沒帶的不是瀏覽器。"""
+    return not host or bool(ADDRESS.fullmatch(host)) or host.rsplit(":", 1)[0].lower() in OVERLAY
+
+
 # ── HTTP ──────────────────────────────────────────────────────────────
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -644,6 +658,8 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.headers.get("Transfer-Encoding"):      # 不會解 chunked:拒收,手機會再送一次
+            return self._send(411, b'{"error":"length required"}')
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -670,7 +686,11 @@ class H(BaseHTTPRequestHandler):
         if not is_private(self.client_address[0]):
             self.deny(403, self.client_address[0])
             return self._send(403, b'{"error":"lan only"}')
-        # 第二道:區網裡的瀏覽器開到惡意網頁,也不能靠 CORS 順手撈走這份資料。
+        # 第二道:惡意網頁把自己的網域改指到這裡(見 host_ok)。
+        if not host_ok(self.headers.get("Host", "")):
+            self.deny(403, self.client_address[0])
+            return self._send(403, b'{"error":"bad host"}')
+        # 第三道:區網裡的瀏覽器開到惡意網頁,也不能靠 CORS 順手撈走這份資料。
         if not self._token_ok():
             self.deny(403, self.client_address[0])
             return self._send(403, b'{"error":"bad token"}')
@@ -728,7 +748,7 @@ if __name__ == "__main__":
     if UPSTREAM_URL:
         threading.Thread(target=pull_upstream, daemon=True).start()
     # 路徑名稱裡有 RTMP 金鑰,啟動訊息只印條數,不印名稱
-    print(f"gps v5.1 on {BIND}:{PORT}  cors={','.join(sorted(CORS_ORIGINS)) or 'off'}  auth={'on' if USER else 'OFF'}  "
+    print(f"gps v5.2 on {BIND}:{PORT}  cors={','.join(sorted(CORS_ORIGINS)) or 'off'}  auth={'on' if USER else 'OFF'}  "
           f"token={'on' if READ_TOKEN else 'off'}  pos={'on' if POS_TOKEN else 'off'}  tz=UTC+{TZ_OFFSET}  "
           f"session={'%d paths via %s' % (len(MTX_PATHS), MTX_URL) if MTX_PATHS else 'off'}  "
           f"privacy_zones={len(ZONES)}  "

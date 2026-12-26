@@ -3,6 +3,8 @@ services:
     build: .
     container_name: gps
     restart: unless-stopped
+    # tini 當 PID 1:docker stop 送的 SIGTERM 會轉給 Python,不必等 10 秒被強制結束
+    init: true
     # 容器強化:非 root(uid 10102)、讀 hub 私鑰靠附加群組 irlcert(10101)、
     # 唯讀檔案系統(只寫 /data)、不能提權、拿掉所有 capability。data/ 的擁有者跟著改成 10102、權限 700。
     user: "10102:10102"

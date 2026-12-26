@@ -12,6 +12,7 @@ IRL 方案 B 第 2 階段:VPS 上的 GPS 暫存服務(gps-relay)。只用 Python
 import json
 import math
 import os
+import re
 import secrets
 import sys
 import threading
@@ -32,6 +33,9 @@ REQ_TIMEOUT = 20                                           # 單一連線最久�
 # 只留 Pi 接收端 ingest() 用得到的欄位;OwnTracks 送來的其他東西(SSID、地址等)一律不存
 KEEP = ("_type", "lat", "lon", "acc", "vac", "vel", "alt", "batt", "tst", "cog", "tid")
 
+# 一塊有多長:十六進位,後面可以接 ;擴充。不用 int() 直接轉:它也收 -1,read(-1) 會一直等到逾時
+CHUNK = re.compile(rb"([0-9A-Fa-f]{1,8})[ \t]*(;[^\r\n]*)?\r?\n")
+
 LOCK  = threading.Lock()
 BUF   = deque()                     # (序號, 收到的時間, 定位)
 STATE = {"seq": 0}
@@ -43,7 +47,10 @@ def log(msg):
 
 
 def num(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    try:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    except OverflowError:                # 大到 float 裝不下的整數
+        return False
 
 
 def prune(now):
@@ -90,20 +97,25 @@ class H(BaseHTTPRequestHandler):
         if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
             buf = bytearray()
             while True:
-                line = self.rfile.readline(1024)
-                if not line:
-                    raise ValueError("unexpected end of body")
-                size = int(line.split(b";", 1)[0].strip(), 16)
+                m = CHUNK.fullmatch(self.rfile.readline(1024))
+                if not m:
+                    raise ValueError("bad chunk size")
+                size = int(m[1], 16)
                 if size == 0:
                     while self.rfile.readline(1024) not in (b"\r\n", b"\n", b""):
                         pass                                  # 略過 trailer
                     return bytes(buf)
                 if len(buf) + size > MAX_BODY:
                     raise OverflowError
-                buf += self.rfile.read(size)
-                self.rfile.readline(1024)                     # chunk 後面的 CRLF
-        n = int(self.headers.get("Content-Length") or 0)
-        if n < 0 or n > MAX_BODY:
+                piece = self.rfile.read(size)
+                if len(piece) < size or self.rfile.readline(3) not in (b"\r\n", b"\n"):
+                    raise ValueError("bad chunk")
+                buf += piece
+        n = self.headers.get("Content-Length") or "0"
+        if not n.isdecimal():
+            raise ValueError("bad length")
+        n = int(n)
+        if n > MAX_BODY:
             raise OverflowError
         return self.rfile.read(n) if n else b""
 
