@@ -9,7 +9,7 @@
 | 檢查 | 內容 |
 |---|---|
 | public check | `tools/check-public.py`：gitleaks、公網 IPv4、座標、檔案大小與類型。私人黑名單只在維護者的機器上，CI 上顯示 SKIPPED |
-| unit tests | `tests/test_*.py`，在正式用的同一個 Python 映像裡跑：切換程式（VPS 真的掛掉要切、Pi 自己斷網不能切）、GPS 接收端（距離、隱私區、誰可以讀什麼）、GPS 暫存服務（收什麼、拒絕什麼、記錄裡沒有座標） |
+| unit tests | `tests/test_*.py`，在正式用的同一個 Python 映像裡跑：切換程式（VPS 真的掛掉要切、Pi 自己斷網不能切）、GPS 接收端（距離、隱私區、誰可以讀什麼）、GPS 暫存服務（收什麼、拒絕什麼、記錄裡沒有座標）、OBS 場景範本（浮層的大小跟 `pc/README.md` 寫的一樣） |
 | python syntax and imports | 所有 Python 檔（含沒有副檔名、以 python 執行的腳本），也不能有沒用到的 import |
 | javascript syntax | 浮層的 JS 模組和頁面內的 `<script>`，`node --check` |
 | compose files | 每個產生出來的 `compose.yaml` 都要能載入；映像一律以 digest 釘住，同一個映像在整個 repo 只能有一個版本；容器要唯讀、`cap_drop: ALL`、`no-new-privileges`（Uptime Kuma 例外，它要讀 docker.sock） |

@@ -483,7 +483,7 @@
         "local_file": "",
         "url": "http://<PI_IP>:8097/irl-telemetry.html",
         "width": 980,
-        "height": 150,
+        "height": 230,
         "webpage_control_level": 0
       },
       "mixers": 0,
