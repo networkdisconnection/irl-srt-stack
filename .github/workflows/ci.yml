@@ -48,10 +48,15 @@ jobs:
       - name: Install ffmpeg
         if: matrix.part == 'stack'
         run: |
-          # Ubuntu's mirrors sometimes hang: download first, with a time limit, and continue where it stopped
+          # Ubuntu's mirrors sometimes hang: download first, with a time limit, continue where it stopped,
+          # and after the second try use another mirror
           export DEBIAN_FRONTEND=noninteractive
           apt() { sudo -E timeout -k 5 "$1" apt-get -qq -o Acquire::http::Timeout=15 -o Acquire::Retries=2 "${@:2}" >/dev/null; }
-          for i in 1 2 3 4; do apt 90 update && apt 120 install -y --no-install-recommends --download-only ffmpeg && break; done
+          for i in 1 2 3 4; do
+            apt 60 update && apt 90 install -y --no-install-recommends --download-only ffmpeg && break
+            echo "try $i: not everything arrived in time"
+            [ "$i" != 2 ] || sudo sed -i 's/azure\.archive/archive/' /etc/apt/apt-mirrors.txt /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
+          done
           apt 180 install -y --no-install-recommends ffmpeg
           ffmpeg -hide_banner -version | head -n 1
 
