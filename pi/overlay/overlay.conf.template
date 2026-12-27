@@ -21,9 +21,19 @@ map $host $vps_hub {
     default hub.${DOMAIN};
 }
 
+# 只收用 IP 或 localhost 開的請求(跟 GPS 接收端一樣)。家裡的電腦開到惡意網頁時,那個網頁可以把自己的
+# 網域改指到這台(DNS rebinding),瀏覽器就會把這裡的回應交給它;那時 Host 是它的網域,回 403。
+# OBS、NOALBS、SRT 自動切換程式、GPS 程式用的都是 IP。
+map $host $foreign_name {
+    default        1;
+    localhost      0;
+    "~^[0-9.]+$"   0;
+}
+
 server {
     listen 8097;
     server_name _;
+    if ($foreign_name) { return 403; }
     root /usr/share/nginx/html;
     access_log off;
     server_tokens off;
@@ -124,6 +134,7 @@ server {
 server {
     listen 8096;
     server_name _;
+    if ($foreign_name) { return 403; }
     access_log off;
     server_tokens off;
 

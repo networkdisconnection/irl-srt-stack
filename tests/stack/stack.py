@@ -393,6 +393,8 @@ def test_gateway():
     codes = [http_get(PI, port, p, m)[0] for port, p, m in ((8097, "/", "GET"), (8097, "/map/", "GET"), (8097, "/v3/config/global/get", "GET"), (8097, "/v3/paths/list", "GET"),
              (8097, "/v3/paths/get/irl", "POST"), (8096, "/v3/srtconns/kick/x", "POST"), (8097, "/vps/v3/paths/get/irl", "GET"), (8097, "/v3/paths/get/irl", "GET"))]
     check("the gateway shows two things of MediaMTX and nothing else", codes == [404, 404, 404, 404, 403, 404, 200, 200], codes)
+    codes = [http_get(PI, port, p, headers={"Host": "evil.example:%d" % port})[0] for port, p in ((8097, "/irl-telemetry.html"), (8097, "/v3/paths/get/irl"), (8096, "/v3/paths/get/irl"), (8096, "/health"))]
+    check("a page of another domain cannot read the overlay or the gateway", codes == [403] * 4, codes)
     outside = docker("exec", ID + "-vps", "sh", "-c", "for u in 8096/health 8097/irl-telemetry.html 8097/v3/paths/get/irl; do wget -q -O /dev/null http://%s:$u && echo open || echo refused; done" % PI, ok=False)
     check("outside LAN_CIDR nothing of it can be read", outside.split() == ["refused"] * 3, outside)
 

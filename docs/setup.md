@@ -246,6 +246,8 @@ cd /opt/stacks/overlay && docker compose up -d && cd ~/irl-srt-stack
 - `curl -s http://192.168.1.10:8096/health` 回 `ok`：Pi → mTLS → VPS 的 MediaMTX 都通了。
 - `curl -s -o /dev/null -w '%{http_code}\n' http://192.168.1.10:8097/obs-delay-overlay.html` 回 `200`。
 
+浮層和閘道只收用 IP 或 `localhost` 開的請求，用名稱開（例如 `http://raspberrypi.local:8097/…`）會回 403。想用自己的名稱，把它加進 `/opt/stacks/overlay/overlay.conf` 的 `map $host $foreign_name`（例如多一行 `raspberrypi.local 0;`），再執行 `docker compose restart overlay`。
+
 ### 3.8 gps（GPS 接收端）
 ```
 cd /opt/stacks/gps
