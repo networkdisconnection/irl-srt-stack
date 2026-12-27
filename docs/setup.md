@@ -85,7 +85,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now host-firewall ssh-allowlist
 cd ../..
 ```
-- 入站只放行 22/tcp、443/tcp、8890/udp（另外還有限速的 ping 和 DHCP 回應）；22/tcp 再由 `ssh-allowlist` 限制成允許的國家和 Cloudflare Tunnel。
+- 入站只放行 22/tcp、443/tcp、8890/udp（另外還有限速的 ping、DHCP 回應，和 IPv6 找鄰居用的封包）；22/tcp 再由 `ssh-allowlist` 限制成允許的國家和 Cloudflare Tunnel。
 - 臨時從別的地方連：`sudo nft add element inet ssh_allowlist extra_v4 { 203.0.113.7 timeout 12h }`。
 - **不要啟用 `nftables.service`**：它的設定檔開頭是 `flush ruleset`，會清掉 Docker 的規則。
 

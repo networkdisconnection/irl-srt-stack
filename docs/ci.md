@@ -15,6 +15,7 @@
 | compose files | 每個產生出來的 `compose.yaml` 都要能載入；映像一律以 digest 釘住，同一個映像在整個 repo 只能有一個版本；容器要唯讀、`cap_drop: ALL`、`no-new-privileges`（Uptime Kuma 例外，它要讀 docker.sock） |
 | nginx -t、caddy validate | 用 compose 裡釘住的同一個映像檢查 |
 | nft -c、systemd units | VPS 的兩份防火牆規則；兩台機器的 systemd 單元 |
+| VPS firewall, loaded | 在一個用完就丟的容器裡真的載入 `host-firewall.nft`，從外面試：IPv4、IPv6 都 ping 得到，443 連得上，沒開放的埠連不上 |
 | shellcheck、powershell parse | 所有 shell 腳本（警告等級以上）、所有 `.ps1` 的語法 |
 
 開始之前會先用 `tools/ci/ci.env` 的假值，把 `pi/*`、`vps/*` 每個資料夾經 `tools/render.py` 產生一次；有沒定義的變數就失敗。

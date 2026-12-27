@@ -179,6 +179,11 @@ nft_check() {
         exit $rc'
 }
 
+nft_try() {   # loads the host firewall for real. The container is the outside world, a second network inside it is the VPS
+    docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN -v "$ROOT/vps/firewall:/fw:ro" -v "$ROOT/tools/ci/firewall.sh:/firewall.sh:ro" \
+        "$ALPINE_IMG" sh /firewall.sh /fw/host-firewall.nft
+}
+
 shell_check() {
     files_with_shebang 'sh|bash' > "$TMP/sh.txt"
     echo "$(wc -l < "$TMP/sh.txt") file(s)"
@@ -224,6 +229,7 @@ if [ "$PART" != stack ]; then
     step "nginx -t (overlay)" nginx_test
     step "caddy validate (VPS)" caddy_validate
     step "nft -c (VPS firewall)" nft_check
+    step "VPS firewall, loaded: IPv4 and IPv6 from outside" nft_try
     step "systemd units" systemd_units
     step "shellcheck" shell_check
     step "powershell parse" powershell_parse
