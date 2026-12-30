@@ -79,7 +79,7 @@ flowchart LR
 ## English summary
 
 - **Video:** Moblin on an iPhone pushes SRT to MediaMTX on a VPS. OBS at home pulls it from the VPS by IP and sends the program to Twitch. NOALBS switches scenes (IRL / low bitrate / BRB) from the bitrate it reads through the Pi.
-- **Failover:** if the VPS goes down, `srt-failover` on the Pi points the DNS record `srt.<DOMAIN>` to a fixed-IP home line within about 24 seconds; the phone then pushes to a MediaMTX on the Pi with the same credentials. The record moves back after the VPS has been healthy for 10 minutes.
+- **Failover:** if the VPS goes down, `srt-failover` on the Pi points the DNS record `srt.<DOMAIN>` to a fixed-IP home line within about 24 seconds; the phone then pushes to a MediaMTX on the Pi with the same credentials. If only the line between home and the VPS is down, it waits 3 minutes first. The record moves back after the VPS has been healthy for 10 minutes.
 - **GPS:** OwnTracks posts to the VPS, which keeps points in memory for at most 60 minutes. The Pi pulls them over mutual TLS and serves the overlays (speed, distance, weather, place, live map) with privacy zones.
 - **Security:** the Pi only connects outward; the VPS opens 443/tcp, 8890/udp and an allowlisted 22/tcp; secrets live in `.env` files and 600 files on each machine, never in this repo.
 - Docs are in Traditional Chinese; values in `<ANGLE_BRACKETS>` and `example.com` are placeholders.

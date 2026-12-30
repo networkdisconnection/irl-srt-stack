@@ -20,6 +20,7 @@
 | `DNS_RESOLVER` | Pi | overlay 的 nginx 用來解析 `hub.<DOMAIN>` 的 DNS 伺服器 | `192.168.1.1` | 是 | 路由器或區網裡的 DNS |
 | `VPS_PUBLIC_IP` | Pi、VPS | VPS 的公網 IPv4。`srt.<DOMAIN>` 平常指向它；OBS 也直接連它 | `203.0.113.10` | 是 | 主機商的後台 |
 | `HOME_WAN2_IP` | Pi | 家裡固定 IP 那條線的公網 IPv4。VPS 掛掉時 `srt.<DOMAIN>` 改指到這裡 | `198.51.100.20` | 要自動切換就必填 | 網路業者 |
+| `VPS_ELSEWHERE_URL` | Pi | 放在 VPS 上、經過 Cloudflare Tunnel、正常時回 200 的網址。自動切換用它分辨是 VPS 壞了，還是只有家裡到 VPS 的線路不通 | `https://status.example.com/healthz` | 否 | Cloudflare 的 Tunnel 設定 |
 | `OBS_PC_IP` | Pi | 只給記錄工具用：在 log 裡標成「OBS電腦」 | `192.168.1.20` | 否 | — |
 | `WG_CIDR` | Pi | 只給記錄工具用：手機 WireGuard 的網段 | `10.6.0.0/24` | 否 | — |
 | `PUBLISH_USER_HASH` | Pi | 推流帳號的雜湊：base64(SHA-256(帳號))，不含 `sha256:` | — | 是 | `tools/set-publish-secrets.py` |

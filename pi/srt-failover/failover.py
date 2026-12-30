@@ -17,6 +17,11 @@ VPS 恢復、而且連續正常 10 分鐘後，再改回 VPS。只用 Python 標
       VPS：經 Pi nginx :8096 讀 hub 的 /health（只有 VPS 的 MediaMTX API 有回應時才回 200）。
       家裡：Pi 本機的 MediaMTX API。
   - 指向 VPS 時：VPS 連續 3 次失敗、而且家裡正常，才切到家裡（TTL 60，DNS only）。
+  - VPS 沒有回應時，先分清楚是 VPS 壞了，還是只有家裡到 VPS 的線路不通。後面這種先不切，連續失敗
+    18 次（3 分鐘）才切。符合下面任何一項就算 VPS 還活著：
+      · VPS 的 SRT 埠有回應，代表影像的路是通的。
+      · 從 Cloudflare 連得到 VPS，從家裡卻連不到它的 443。
+    （線路常常斷一分鐘就好，每次都切的話是白切。）
   - 指向家裡時：VPS 連續正常 10 分鐘，就切回 VPS。
     另外加了一條：家裡的 MediaMTX 壞掉、而 VPS 已經恢復（連續 3 次正常）時，不等 10 分鐘就切回。
   - 兩次自動切換至少隔 5 分鐘（管理指令強制切換不受這個限制）。
@@ -34,10 +39,12 @@ import json
 import os
 import signal
 import socket
+import struct
 import sys
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 E = os.environ.get
@@ -58,6 +65,12 @@ HOLDOFF = float(E("HOLDOFF", "60"))          # 切換連續失敗 3 次後，等
 RETRY_WAIT = [float(x) for x in E("RETRY_WAIT", "2,5").split(",")]
 VPS_TIMEOUT = float(E("VPS_TIMEOUT", "4"))
 HOME_TIMEOUT = float(E("HOME_TIMEOUT", "3"))
+VPS_SRT_PORT = int(E("VPS_SRT_PORT", "8890"))
+VPS_WEB_PORT = int(E("VPS_WEB_PORT", "443"))
+# 從別的路看 VPS 還在不在：一個放在 VPS 上、經過 Cloudflare Tunnel 的網址，正常時回 200。沒有的話留空
+VPS_ELSEWHERE_URL = E("VPS_ELSEWHERE_URL", "")
+ALIVE_TIMEOUT = float(E("ALIVE_TIMEOUT", "3"))
+SOFT_FAILS = int(E("SOFT_FAILS", "18"))      # 只有線路不通時，連續失敗幾次才切
 CTL_WAIT = float(E("CTL_WAIT", "20"))        # force-* 指令等切換完成最多幾秒
 TOKEN_FILE = E("TOKEN_FILE", "/run/secrets/cf-token")
 ZONE_FILE = E("ZONE_FILE", "/run/secrets/zone-id")
@@ -203,6 +216,50 @@ def check_vps():
     return (True, "") if code == 200 else (False, err or "HTTP %s" % code)
 
 
+def srt_answers():
+    """VPS 的 SRT 埠有沒有回應。只做交握的第一步，對方不會留下任何東西。最多送三次，有一次回就算。"""
+    hello = struct.pack(">IIIIIHHIIIIII16x", 0x80000000, 0, 0, 0, 4, 0, 2, 1, 1500, 8192, 1, 1, 0)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(ALIVE_TIMEOUT / 3)
+            s.connect((VPS_IP, VPS_SRT_PORT))
+            for _ in range(3):
+                try:
+                    s.send(hello)
+                    if s.recv(2048)[:4] == hello[:4]:
+                        return True
+                except TimeoutError:
+                    pass
+    except OSError:     # 埠沒有開，或沒有網路
+        pass
+    return False
+
+
+def vps_connects():
+    """從家裡直接連不連得到 VPS 的網頁埠。"""
+    try:
+        socket.create_connection((VPS_IP, VPS_WEB_PORT), ALIVE_TIMEOUT).close()
+        return True
+    except OSError:
+        return False
+
+
+def seen_elsewhere():
+    """不走家裡到 VPS 這一段，看不看得到 VPS。"""
+    return bool(VPS_ELSEWHERE_URL) and http_get(VPS_ELSEWHERE_URL, ALIVE_TIMEOUT)[0] == 200
+
+
+def vps_alive():
+    """檢查網址失敗時才問。VPS 還活著的話，回傳怎麼知道的；看不出來就是空字串。"""
+    with ThreadPoolExecutor(3) as pool:
+        srt, direct, elsewhere = [pool.submit(f) for f in (srt_answers, vps_connects, seen_elsewhere)]
+        if srt.result():
+            return "它的 SRT 埠有回應，影像的路是通的"
+        if elsewhere.result() and not direct.result():
+            return "從 Cloudflare 連得到它，只有家裡到 VPS 的線路不通"
+    return ""
+
+
 def check_home():
     code, body, err = http_get(HOME_HEALTH_URL, HOME_TIMEOUT)
     if code != 200:
@@ -236,6 +293,8 @@ class Controller:
         self.dns_err = None
         self.vps_ok = None
         self.vps_fail = 0           # VPS 連續失敗次數
+        self.vps_dead = 0           # 其中看不出 VPS 還活著的，連續幾次
+        self.vps_sign = ""          # VPS 還活著的話，怎麼知道的
         self.vps_good = 0           # VPS 連續正常次數
         self.vps_good_since = None  # 這一段連續正常從什麼時候開始（monotonic）
         self.vps_err = ""
@@ -296,6 +355,13 @@ class Controller:
         if self.target == "vps":
             if self.vps_fail < FAILS:
                 return None, ""
+            if self.vps_dead < FAILS and self.vps_fail < SOFT_FAILS:
+                if self.vps_sign:
+                    active["line"] = "VPS 連續 %d 次檢查失敗（%s），但是%s。先不切換，連續失敗 %d 次才切" % (
+                        self.vps_fail, self.vps_err, self.vps_sign, SOFT_FAILS)
+                elif "line" in self.notes:
+                    active["line"] = self.notes["line"]
+                return None, ""
             if not self.home_ok:
                 active["home_bad"] = ("VPS 連續 %d 次檢查失敗（%s），但家裡的 MediaMTX 也不正常（%s），不切到家裡"
                                       % (self.vps_fail, self.vps_err, self.home_err))
@@ -304,7 +370,8 @@ class Controller:
                 active["gap_home"] = ("VPS 連續 %d 次檢查失敗，但距離上次切換不到 %s，%s 之後才會切到家裡"
                                       % (self.vps_fail, dur(MIN_GAP), hms(wall + gap_left)))
                 return None, ""
-            return "home", "VPS 連續 %d 次檢查失敗（最後一次：%s），家裡正常" % (self.vps_fail, self.vps_err)
+            return "home", "VPS 連續 %d 次檢查失敗（最後一次：%s%s），家裡正常" % (
+                self.vps_fail, self.vps_err, "；" + self.vps_sign if self.vps_sign else "")
         # 目前指向家裡
         if not self.home_ok and self.vps_good >= BACK_OK:
             if gap_left > 0:
@@ -340,7 +407,7 @@ class Controller:
                     continue
                 # 要切到家裡卻連不到 Cloudflare：多半是家裡或 Pi 自己斷網，VPS 的失敗不算數。
                 self.net_down = True
-                self.vps_fail = 0
+                self.vps_fail = self.vps_dead = 0
                 if self.failing != want:
                     log("不切到家裡：%s，可能是家裡或 Pi 自己斷網，VPS 的檢查失敗先不算數；"
                         "網路恢復後要再連續失敗 %d 次才會切" % (e, FAILS))
@@ -376,18 +443,20 @@ class Controller:
         v_ok, v_err = check_vps()
         h_ok, h_err = check_home()
         if v_ok:
-            self.vps_fail = 0
+            self.vps_fail = self.vps_dead = 0
             self.vps_good += 1
             if self.vps_good_since is None:
                 self.vps_good_since = time.monotonic()
         else:
+            self.vps_sign = "" if self.net_down else vps_alive()     # 家裡自己斷網時不用問，問了只會一直等 DNS
             self.vps_fail += 1
+            self.vps_dead = 0 if self.vps_sign else self.vps_dead + 1
             self.vps_good = 0
             self.vps_good_since = None
             self.vps_err = v_err
         held = False
         if not v_ok and self.net_down:
-            self.vps_fail = 0   # 家裡連不到 Cloudflare：這次失敗不算數
+            self.vps_fail = self.vps_dead = 0   # 家裡連不到 Cloudflare：這次失敗不算數
             held = True
         self.vps_ok = v_ok
         self.home_ok, self.home_err = h_ok, h_err
@@ -418,7 +487,7 @@ class Controller:
             "dns_error": self.dns_err,
             "vps_ok": self.vps_ok, "vps_fail_streak": self.vps_fail, "vps_good_streak": self.vps_good,
             "vps_good_for": None if self.vps_good_since is None else int(time.monotonic() - self.vps_good_since),
-            "vps_error": "" if self.vps_ok else self.vps_err,
+            "vps_error": "" if self.vps_ok else self.vps_err, "vps_sign": "" if self.vps_ok else self.vps_sign,
             "home_ok": self.home_ok, "home_error": "" if self.home_ok else self.home_err,
             "last_switch": self.last_switch, "last_dir": self.last_dir,
             "next_auto_switch": None if self.last_switch is None else self.last_switch + MIN_GAP,
@@ -481,7 +550,8 @@ def cmd_status():
         g = st.get("vps_good_for") or 0
         out.append("VPS：正常（已經連續正常 %d 分 %d 秒）" % (g // 60, g % 60))
     elif st.get("vps_ok") is False:
-        out.append("VPS：不正常（連續 %d 次檢查失敗，最後一次：%s）" % (st.get("vps_fail_streak", 0), st.get("vps_error")))
+        out.append("VPS：不正常（連續 %d 次檢查失敗，最後一次：%s）" % (st.get("vps_fail_streak", 0), st.get("vps_error"))
+                   + ("\n  但是" + st["vps_sign"] if st.get("vps_sign") else ""))
     else:
         out.append("VPS：還沒檢查")
     out.append("家裡的 MediaMTX：" + ("正常" if st.get("home_ok") else "不正常（%s）" % st.get("home_error")

@@ -20,6 +20,7 @@ services:
       VPS_IP: "${VPS_PUBLIC_IP:?請在 .env 設定 VPS_PUBLIC_IP}"
       HOME_IP: "${HOME_WAN2_IP:?請在 .env 設定 HOME_WAN2_IP}"
       VPS_HEALTH_URL: "http://${PI_IP:?請在 .env 設定 PI_IP}:8096/health"
+      VPS_ELSEWHERE_URL: "${VPS_ELSEWHERE_URL:-}"      # 可以留空
 
     volumes:
       - ./failover.py:/app/failover.py:ro

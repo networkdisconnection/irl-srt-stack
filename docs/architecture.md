@@ -56,11 +56,12 @@ Pi 的 gps ──每 5 秒，mTLS（CN=pi-gps）──▶ hub.<DOMAIN>/export �
 
 ## 自動切換
 
-`pi/srt-failover` 每 10 秒檢查兩件事：VPS（經 `:8096/health`）和 Pi 自己的 MediaMTX。
+`pi/srt-failover` 每 10 秒檢查兩件事：VPS（經 `:8096/health`）和 Pi 自己的 MediaMTX。VPS 沒有回應時，再分清楚是 VPS 壞了，還是只有家裡到 VPS 的線路不通：VPS 的 SRT 埠有回應，或從 Cloudflare 連得到它、從家裡卻連不到，都算後面這種。
 
 | 情況 | 動作 |
 |---|---|
 | 指向 VPS，VPS 連續 3 次失敗、而且 Pi 正常 | 經 Cloudflare API 把 `srt.<DOMAIN>` 改指到 `HOME_WAN2_IP`（TTL 60）。實測約 24 秒完成 |
+| 同上，但只是家裡到 VPS 的線路不通 | 先不切，連續失敗 18 次（3 分鐘）才切。這種狀況多半一分鐘就好，手機到 VPS 也沒有斷，每次都切的話是白切 |
 | 指向家裡，VPS 連續正常 10 分鐘 | 改回 VPS。手機要等下一次重新連線（重新開播）才會回到 VPS |
 | 指向家裡，但 Pi 的 MediaMTX 壞了、VPS 已經連續 3 次正常 | 不等 10 分鐘，直接改回 |
 | Pi 的 MediaMTX 不正常 | 絕對不切到家裡（強制模式也一樣） |
@@ -68,6 +69,7 @@ Pi 的 gps ──每 5 秒，mTLS（CN=pi-gps）──▶ hub.<DOMAIN>/export �
 
 - 兩次自動切換至少隔 5 分鐘；每次改完都用 API 讀回確認。
 - 啟動時先讀 DNS 現在指向哪裡，從那個狀態接著運作；每 60 秒重讀一次，被手動改掉也跟得上。
+- 「從 Cloudflare 連不連得到 VPS」要有一個放在 VPS 上、經過 Cloudflare Tunnel、不用登入、正常時回 200 的網址，填在 `.env` 的 `VPS_ELSEWHERE_URL`。沒有就留空，只看 SRT 埠。
 - 管理指令：`/opt/stacks/srt-failover/srtctl status | force-home | force-vps | auto`。
 
 ### 場景怎麼切（NOALBS）
