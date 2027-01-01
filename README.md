@@ -73,23 +73,25 @@ flowchart LR
 
 ## 裡面有什麼 / What is inside
 
-| 元件 / Component | 在哪裡 / Where | 做什麼 / For | 資料夾 / Folder |
-|---|---|---|---|
-| MediaMTX | VPS | 收手機推來的 SRT（平常走這裡） | `vps/mediamtx` |
-| Caddy | VPS | `hub.<DOMAIN>`：mTLS，依用戶端憑證的 CN 放行推流狀態和 GPS；`gps.<DOMAIN>`：收 OwnTracks 的定位 | `vps/caddy` |
-| gps-relay | VPS | GPS 定位暫存：只在記憶體，最多 60 分鐘，不寫磁碟 | `vps/gps-relay` |
-| cloudflared | VPS | 管理用的 SSH 走 Cloudflare Tunnel + Access | `vps/cloudflared` |
-| 防火牆、sshd | VPS | 只開 443/tcp、8890/udp 和 22/tcp（國家白名單 + 通道）；SSH 只用金鑰 | `vps/firewall`、`vps/sshd` |
-| overlay（nginx） | Pi | OBS 浮層頁面（:8097）、MediaMTX 唯讀閘道、經 mTLS 讀 VPS 的狀態（:8096） | `pi/overlay` |
-| gps | Pi | GPS 接收端：速度、距離、天氣、地名、地圖軌跡、隱私區 | `pi/gps` |
-| srt-failover | Pi | VPS 掛掉時把 `srt.<DOMAIN>` 改指到家裡，恢復後改回 | `pi/srt-failover` |
-| MediaMTX | Pi | 備援收流（跟 VPS 同一組推流帳密） | `pi/mediamtx` |
-| cert-renew | Pi | mTLS 用戶端憑證到期前自動換新 | `pi/cert-renew`、`pi/systemd` |
-| Uptime Kuma | Pi | 監控和 Email 通知 | `pi/uptime-kuma`、`pi/alerts` |
-| OBS、NOALBS | Windows PC | 場景、依碼率自動切換場景、推到 Twitch | `pc/` |
-| Moblin、OwnTracks | iPhone | 推流、送定位 | `pc/README.md` |
-| 測試 | 自己的電腦、GitHub | 單元測試，和整套啟動起來的測試 | `tests/` |
-| 工具 | 自己的電腦 | 產生設定檔、推送前的檢查、CI | `tools/` |
+資料夾照放在哪一台機器分：`vps/`、`pi/`、`pc/`。
+
+| 位置 / Path | 內容 / Contents |
+|---|---|
+| `vps/mediamtx/` | MediaMTX：收手機推來的 SRT（平常走這裡） |
+| `vps/caddy/` | Caddy。`hub.<DOMAIN>`：mTLS，依用戶端憑證的 CN 放行推流狀態和 GPS；`gps.<DOMAIN>`：收 OwnTracks 的定位 |
+| `vps/gps-relay/` | GPS 定位暫存：只在記憶體，最多 60 分鐘，不寫磁碟 |
+| `vps/cloudflared/` | 管理用的 SSH 走 Cloudflare Tunnel + Access |
+| `vps/firewall/`、`vps/sshd/` | 只開 443/tcp、8890/udp 和 22/tcp（國家白名單 + 通道）；SSH 只用金鑰 |
+| `pi/overlay/` | nginx：OBS 浮層頁面（:8097）、MediaMTX 唯讀閘道、經 mTLS 讀 VPS 的狀態（:8096） |
+| `pi/gps/` | GPS 接收端：速度、距離、天氣、地名、地圖軌跡、隱私區 |
+| `pi/srt-failover/` | VPS 掛掉時把 `srt.<DOMAIN>` 改指到家裡，恢復後改回 |
+| `pi/mediamtx/` | MediaMTX：備援收流（跟 VPS 同一組推流帳密） |
+| `pi/cert-renew/`、`pi/systemd/` | mTLS 用戶端憑證到期前自動換新 |
+| `pi/uptime-kuma/`、`pi/alerts/` | 監控和 Email 通知 |
+| `pc/` | OBS 場景、NOALBS 依碼率自動切換場景、Windows 防火牆；手機 Moblin 和 OwnTracks 的設定在 `pc/README.md` |
+| `tests/` | 單元測試，和整套啟動起來的測試 |
+| `tools/` | 產生設定檔、推送前的檢查、CI |
+| `docs/` | 文件 |
 
 ## 檢查 / Checks
 
