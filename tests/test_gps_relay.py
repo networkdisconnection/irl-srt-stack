@@ -19,6 +19,7 @@ spec.loader.exec_module(relay)
 
 log = io.StringIO()
 srv = relay.Server(("127.0.0.1", 0), relay.H)
+srv.daemon_threads = False      # so that server_close() below waits for the requests
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 results = []
 
@@ -102,6 +103,10 @@ with contextlib.redirect_stdout(log):
     with relay.LOCK:
         relay.BUF[0] = (1, time.time() - relay.RETAIN_S - 1, relay.BUF[0][2])
     check("points past the retention time are gone", [p["seq"] for p in get("/export")[1]["points"]] == [2])
+    # The relay answers first and writes its log line after that. Wait for the last line: the log is
+    # complete then, and no thread writes to stdout any more while Python exits (it crashed on that).
+    srv.shutdown()
+    srv.server_close()
 
 check("the log has no coordinates and no addresses", log.getvalue().count("POST /pub 200") >= 2
       and not any(x in log.getvalue() for x in ("25.0", "121.5", "127.0.0.1", "home-wifi")), log.getvalue())
