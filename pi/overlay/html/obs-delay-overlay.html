@@ -74,8 +74,8 @@
 "use strict";
 // ── VPS 路徑額外延遲(秒)──────────────────────────────────────────────
 // 走 VPS 時,OBS 還要再從 VPS 拉一段流,觀眾看到的會比經 Pi 晚一點。
-// 0.5 是「預估值」,還沒實測。之後用鏡子法各量一次(經 VPS、經家),再把這個值和
-// 下面 CONFIG 的 srtViewerBaseline、srtBaselineLag 一起改成實測值。
+// 0.5 是 OBS 裡 VPS 那個來源的 SRT 緩衝(latency=500000,見 pc/README.md)。OBS 那邊改了,
+// 這裡要跟著改。
 // 只在最左邊標「VPS」時加進「觀眾延遲」;標「家」和其他顯示都不變。
 const VPS_EXTRA_DELAY = 0.5;
 
@@ -131,12 +131,14 @@ const CONFIG = {
   //   拆解 → 手機 0.3 + Pi/OBS 0.5 + Twitch 2.2 = 3.0,兩邊吻合。
   // SRT 的延遲是固定的:Moblin 設多少緩衝(Latency),MediaMTX 就固定晚多少才交出去,
   // 再加上單程網路時間(約 RTT/2)。緩衝設成別的值,就照跟 srtBaselineLag 的差值平移。
-  // 目前是 6.8(延遲拆解見 docs/latency.md):Pocket 4 經 VPS 共約 7.3 秒 =
-  //   SRT 2.0 + VPS 層 0.5 + OBS 0.5 + OBS 音訊緩衝 0.9 + Twitch 2.2 + Pocket 1.2;
-  //   扣掉另外加的 VPS_EXTRA_DELAY 0.5 → 6.8。手機鏡頭或 Mac 沒有 Pocket 那 1.2 秒。
-  //   Pocket 的 1.2 秒還沒實測。只用早期那次實測推算的話是 3.0 − 0.3 + 2.0 ≈ 4.7。
-  // 用鏡子法實測過之後,總延遲填 srtViewerBaseline、當下浮層顯示的 SRT 緩衝填 srtBaselineLag。
-  srtViewerBaseline: 6.8,  // 秒。填 0 就只顯示 SRT 緩衝
+  // 目前的 5.1 照實測算出來(延遲拆解見 docs/latency.md):手機鏡頭經 VPS,從鏡頭到觀眾共
+  //   6.6 秒,當時 SRT 緩衝是 3.0。換算成 SRT 2.0 是 5.6,再扣掉另外加的 VPS_EXTRA_DELAY
+  //   0.5 → 5.1。
+  //   經家裡(標「家」)還沒有用鏡頭量過,是用同一個基準算的。
+  //   用 Pocket 4 拍的話,實際會再多大約 1.2 秒(估計值,還沒實測),這裡沒有加。
+  // 你自己實測之後:總延遲(走 VPS 的話先扣掉 VPS_EXTRA_DELAY)填 srtViewerBaseline,
+  // 當下浮層顯示的 SRT 緩衝填 srtBaselineLag。
+  srtViewerBaseline: 5.1,  // 秒。填 0 就只顯示 SRT 緩衝
   srtBaselineLag:    2.0,
 };
 
